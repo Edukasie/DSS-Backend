@@ -15,6 +15,7 @@ from app.approvals import approvals_bp
 from app.kpi import kpi_bp
 from app.profile import profile_bp
 from app.reports import reports_bp
+from app.individual_reports import individual_reports_bp
 
 
 def init_database(app):
@@ -54,6 +55,7 @@ def create_app():
     app.register_blueprint(kpi_bp)
     app.register_blueprint(profile_bp)
     app.register_blueprint(reports_bp)
+    app.register_blueprint(individual_reports_bp)
 
     init_database(app)
 
