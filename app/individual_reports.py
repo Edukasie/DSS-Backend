@@ -64,7 +64,7 @@ def _can_access(conn, user, submission_id):
                 FROM ss_approvals a
                 LEFT JOIN ss_approval_recipients ar ON ar.approval_id=a.id
                 WHERE a.submission_id=s.id
-                  AND (a.reviewer_id=? OR ar.reviewer_id=?)
+                  AND (a.reviewer_id=? OR ar.user_id=?)
             )
         )
     """, (submission_id, user["id"], user["id"], user["id"], user["id"])).fetchone()
