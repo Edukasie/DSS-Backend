@@ -273,26 +273,50 @@ def update_contributors(user, submission_id):
 
 @suggestion_details_bp.delete("/<int:submission_id>")
 @require_user
-def delete_draft(user, submission_id):
+def delete_suggestion(user, submission_id):
+    """Hapus suggestion.
+    - Draft: boleh oleh pengusul utama atau Admin.
+    - Status lain (sudah diajukan/disetujui/ditolak/revisi): hanya Admin.
+    Semua data turunan dihapus dalam satu transaksi; file lampiran dihapus setelah commit."""
+    import sqlite3
     from pathlib import Path
-    with get_db_connection() as conn:
-        row, error = _submission(conn, user, submission_id)
-        if error: return error
-        if not _can_edit(row, user):
-            return jsonify(success=False, message="Hanya pengusul utama atau Admin yang dapat menghapus Draft."), 403
-        if row["status"] != "DRAFT":
-            return jsonify(success=False, message="Suggestion yang sudah disubmit tidak dapat dihapus. Gunakan mekanisme revisi."), 409
-        files = conn.execute("SELECT relative_path FROM ss_attachments WHERE submission_id=?", (submission_id,)).fetchall()
-        upload_root = (Path(current_app.instance_path) / "uploads" / "suggestions" / str(submission_id)).resolve()
-        for table in ("ss_approvals","ss_approval_history","ss_kpi_points","ss_revision_history",
-                      "ss_activity_logs","ss_submission_aspects","ss_result_indicators",
-                      "ss_attachments","ss_contributors"):
-            conn.execute(f"DELETE FROM {table} WHERE submission_id=?", (submission_id,))
-        conn.execute("DELETE FROM ss_submissions WHERE id=?", (submission_id,))
+    is_admin = user["role"] == "ADMIN"
+    files, upload_root, ss_number, ss_title, ss_status = [], None, None, None, None
+    try:
+        with get_db_connection() as conn:
+            row, error = _submission(conn, user, submission_id)
+            if error:
+                return error
+            is_owner = row["submitted_by"] == user["id"]
+            if row["status"] == "DRAFT":
+                if not (is_admin or is_owner):
+                    return jsonify(success=False, message="Hanya pengusul utama atau Admin yang dapat menghapus Draft."), 403
+            elif not is_admin:
+                return jsonify(success=False, message="Hanya Admin yang dapat menghapus suggestion yang sudah diajukan."), 403
+
+            ss_number, ss_title, ss_status = row["ss_number"], row["title"], row["status"]
+            files = conn.execute("SELECT relative_path FROM ss_attachments WHERE submission_id=?", (submission_id,)).fetchall()
+            upload_root = (Path(current_app.instance_path) / "uploads" / "suggestions" / str(submission_id)).resolve()
+            for table in ("ss_approvals", "ss_approval_history", "ss_kpi_points", "ss_revision_history",
+                          "ss_activity_logs", "ss_submission_aspects", "ss_result_indicators",
+                          "ss_attachments", "ss_contributors"):
+                conn.execute(f"DELETE FROM {table} WHERE submission_id=?", (submission_id,))
+            conn.execute("DELETE FROM ss_submissions WHERE id=?", (submission_id,))
+    except sqlite3.IntegrityError:
+        # Exception keluar dari 'with' sehingga transaksi di-rollback; tidak ada data yang setengah terhapus.
+        current_app.logger.exception("DSS delete blocked by foreign key: %s", submission_id)
+        return jsonify(success=False, message="Suggestion tidak dapat dihapus karena masih terhubung ke data lain."), 409
+
+    # Jejak audit (log aplikasi), karena ss_activity_logs milik suggestion ini ikut terhapus.
+    current_app.logger.warning("DSS suggestion deleted: id=%s no=%s status=%s title=%r by user_id=%s (%s)",
+                               submission_id, ss_number, ss_status, ss_title, user["id"], user["role"])
     for item in files:
         path = (Path(current_app.instance_path) / item["relative_path"]).resolve()
-        if upload_root in path.parents and path.is_file(): path.unlink(missing_ok=True)
+        if upload_root in path.parents and path.is_file():
+            path.unlink(missing_ok=True)
     try:
-        if upload_root.exists() and not any(upload_root.iterdir()): upload_root.rmdir()
-    except OSError: pass
-    return jsonify(success=True, message="Draft berhasil dihapus."), 200
+        if upload_root.exists() and not any(upload_root.iterdir()):
+            upload_root.rmdir()
+    except OSError:
+        pass
+    return jsonify(success=True, message="Suggestion berhasil dihapus."), 200
