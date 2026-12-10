@@ -84,75 +84,156 @@ def get_assignments(user):
         row["approval_label"] = LEVEL_LABELS.get(row["approval_level"], row["approval_level"])
     return jsonify(success=True, data={"departments":departments,"employees":employees,"assignments":assignments}), 200
 
+def _save_assignment_record(user, data):
+    """Add or reactivate one approver without changing other assignments."""
+    try:
+        department_id = int(data.get("department_id"))
+        user_id = int(data.get("user_id"))
+    except (TypeError, ValueError):
+        return jsonify(success=False, message="Departemen dan karyawan wajib dipilih."), 400
+
+    level = str(data.get("approval_level") or "").upper()
+    if level not in LEVELS:
+        return jsonify(success=False, message="Level approval tidak valid."), 400
+
+    with get_db_connection() as conn:
+        department = conn.execute(
+            "SELECT id FROM departments WHERE id=? AND is_active=1",
+            (department_id,)
+        ).fetchone()
+        if not department:
+            return jsonify(success=False, message="Departemen tidak ditemukan atau tidak aktif."), 400
+
+        employee = conn.execute(
+            "SELECT id,role,department_id,is_active FROM users WHERE id=?",
+            (user_id,)
+        ).fetchone()
+        if (not employee or not employee["is_active"]
+                or employee["department_id"] != department_id):
+            return jsonify(
+                success=False,
+                message="Approver harus karyawan aktif dari departemen yang dipilih."
+            ), 400
+
+        if employee["role"] not in (level, "ADMIN"):
+            return jsonify(
+                success=False,
+                message=f"Role akun harus {LEVEL_LABELS[level]} ({level}) atau ADMIN."
+            ), 400
+
+        existing = conn.execute("""
+            SELECT id,is_active FROM department_approvers
+            WHERE department_id=? AND approval_level=? AND user_id=?
+        """, (department_id, level, user_id)).fetchone()
+
+        if existing and existing["is_active"]:
+            return jsonify(success=False, message="Karyawan tersebut sudah menjadi approver pada level ini."), 409
+
+        conn.execute("""
+            INSERT INTO department_approvers
+                (department_id,approval_level,user_id,is_active,created_by)
+            VALUES(?,?,?,1,?)
+            ON CONFLICT(department_id,approval_level,user_id)
+            DO UPDATE SET is_active=1,created_by=excluded.created_by,
+                          effective_until=NULL
+        """, (department_id, level, user_id, user["id"]))
+
+        conn.execute("""
+            INSERT INTO ss_activity_logs(actor_id,action,description,metadata_json)
+            VALUES(?,?,?,?)
+        """, (
+            user["id"], "ADD_APPROVER",
+            f"Approver {LEVEL_LABELS[level]} ditambahkan",
+            json.dumps({
+                "department_id": department_id,
+                "approval_level": level,
+                "user_id": user_id
+            })
+        ))
+
+    return jsonify(
+        success=True,
+        message=f"Approver {LEVEL_LABELS[level]} berhasil ditambahkan."
+    ), 201
+
+
+@approvals_bp.post("/assignments")
+@require_user
+def add_assignment(user):
+    if not _is_admin(user):
+        return jsonify(success=False, message="Hanya Admin yang dapat mengatur approver."), 403
+    return _save_assignment_record(user, request.get_json(silent=True) or {})
+
+
 @approvals_bp.put("/assignments")
 @require_user
 def save_assignment(user):
+    # Backward-compatible alias: PUT now adds/reactivates one assignment.
+    # It deliberately does not deactivate other approvers or rewrite in-flight tasks.
     if not _is_admin(user):
         return jsonify(success=False, message="Hanya Admin yang dapat mengatur approver."), 403
-    data=request.get_json(silent=True) or {}
+    return _save_assignment_record(user, request.get_json(silent=True) or {})
+
+
+@approvals_bp.delete("/assignments")
+@require_user
+def remove_assignment(user):
+    if not _is_admin(user):
+        return jsonify(success=False, message="Hanya Admin yang dapat mengatur approver."), 403
+
     try:
-        department_id=int(data.get("department_id"))
-        user_id=int(data.get("user_id"))
-    except (TypeError,ValueError):
-        return jsonify(success=False,message="Departemen dan karyawan wajib dipilih."),400
-    level=str(data.get("approval_level") or "").upper()
+        department_id = int(request.args.get("department_id"))
+        user_id = int(request.args.get("user_id"))
+    except (TypeError, ValueError):
+        return jsonify(success=False, message="Parameter departemen dan karyawan wajib diisi."), 400
+
+    level = str(request.args.get("approval_level") or "").upper()
     if level not in LEVELS:
-        return jsonify(success=False,message="Level approval tidak valid."),400
-    required_role = level
+        return jsonify(success=False, message="Level approval tidak valid."), 400
+
     with get_db_connection() as conn:
-        employee=conn.execute("SELECT id,role,department_id,is_active FROM users WHERE id=?",(user_id,)).fetchone()
-        if not employee or not employee["is_active"] or employee["department_id"] != department_id:
-            return jsonify(success=False,message="Approver harus karyawan aktif dari departemen yang dipilih."),400
-        if employee["role"] not in (required_role, "ADMIN"):
-            return jsonify(success=False,message=f"Role akun harus {LEVEL_LABELS[level]} ({required_role}) atau ADMIN."),400
+        assignment = conn.execute("""
+            SELECT id FROM department_approvers
+            WHERE department_id=? AND approval_level=? AND user_id=? AND is_active=1
+        """, (department_id, level, user_id)).fetchone()
+        if not assignment:
+            return jsonify(success=False, message="Approver aktif tidak ditemukan."), 404
+
+        active_count = conn.execute("""
+            SELECT COUNT(*) AS n FROM department_approvers
+            WHERE department_id=? AND approval_level=? AND is_active=1
+        """, (department_id, level)).fetchone()["n"]
+        if active_count <= 1:
+            return jsonify(
+                success=False,
+                message="Tidak dapat menghapus approver terakhir pada level ini. Tambahkan pengganti terlebih dahulu."
+            ), 409
+
+        # Soft-disable only the selected assignment. Existing approval tasks and
+        # their audit history remain untouched.
         conn.execute("""
-          UPDATE department_approvers SET is_active=0
-          WHERE department_id=? AND approval_level=? AND is_active=1
-        """,(department_id,level))
+            UPDATE department_approvers
+            SET is_active=0,effective_until=CURRENT_TIMESTAMP
+            WHERE id=?
+        """, (assignment["id"],))
+
         conn.execute("""
-          INSERT INTO department_approvers(department_id,approval_level,user_id,is_active,created_by)
-          VALUES(?,?,?,1,?)
-          ON CONFLICT(department_id,approval_level,user_id)
-          DO UPDATE SET is_active=1,created_by=excluded.created_by
-        """,(department_id,level,user_id,user["id"]))
-        # Reassign undecided approval tasks only. Completed decisions remain
-        # attributed to the reviewer who actually made them.
-        conn.execute("""
-          UPDATE ss_approvals
-          SET reviewer_id=?
-          WHERE approval_level=? AND decision='PENDING'
-            AND submission_id IN (
-              SELECT id FROM ss_submissions WHERE department_id=?
-            )
-        """, (user_id, level, department_id))
-        current = conn.execute("""
-          SELECT approval_level,user_id FROM department_approvers
-          WHERE department_id=? AND is_active=1
-        """,(department_id,)).fetchall()
-        assigned = {r["approval_level"]:r["user_id"] for r in current}
-        if all(x in assigned for x in LEVELS):
-            waiting = conn.execute("""
-              SELECT id FROM ss_submissions
-              WHERE department_id=? AND status='SUBMITTED'
-            """,(department_id,)).fetchall()
-            for submission in waiting:
-                exists = conn.execute("SELECT 1 FROM ss_approvals WHERE submission_id=? LIMIT 1",(submission["id"],)).fetchone()
-                if exists: continue
-                for stage in LEVELS:
-                    conn.execute("""
-                      INSERT INTO ss_approvals(submission_id,approval_level,reviewer_id,decision)
-                      VALUES(?,?,?,'PENDING')
-                    """,(submission["id"],stage,assigned[stage]))
-                    conn.execute("""
-                      INSERT INTO ss_approval_history(submission_id,approval_level,reviewer_id,decision,note)
-                      VALUES(?,?,?,'PENDING','Dialihkan ke workflow approval KaSie')
-                    """,(submission["id"],stage,assigned[stage]))
-                conn.execute("UPDATE ss_submissions SET status='WAITING_KASIE',updated_at=CURRENT_TIMESTAMP WHERE id=?",(submission["id"],))
-        conn.execute("""
-          INSERT INTO ss_activity_logs(actor_id,action,description,metadata_json)
-          VALUES(?,?,?,?)
-        """,(user["id"],"SET_APPROVER",f"Approver {LEVEL_LABELS[level]} diperbarui",json.dumps({"department_id":department_id,"user_id":user_id})))
-    return jsonify(success=True,message=f"Approver {LEVEL_LABELS[level]} berhasil disimpan."),200
+            INSERT INTO ss_activity_logs(actor_id,action,description,metadata_json)
+            VALUES(?,?,?,?)
+        """, (
+            user["id"], "REMOVE_APPROVER",
+            f"Approver {LEVEL_LABELS[level]} dinonaktifkan",
+            json.dumps({
+                "department_id": department_id,
+                "approval_level": level,
+                "user_id": user_id
+            })
+        ))
+
+    return jsonify(
+        success=True,
+        message=f"Approver {LEVEL_LABELS[level]} berhasil dihapus dari penugasan."
+    ), 200
 
 
 @approvals_bp.get("/<int:submission_id>/history")
