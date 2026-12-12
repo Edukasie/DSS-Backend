@@ -96,12 +96,13 @@ def _is_current_routed_reviewer(conn, submission, level, user_id):
     department_id = int(submission["department_id"])
 
     if level == "LEADER":
-        if str(submission["submitted_by"] and submission.get("submitter_role") or "").upper() not in ("", "EMPLOYEE"):
-            return False
         return conn.execute("""
             SELECT 1
             FROM ss_routing_assignments r
-            JOIN users target ON target.id=r.target_user_id AND target.is_active=1
+            JOIN users source ON source.id=r.source_user_id
+                              AND source.role='EMPLOYEE' AND source.is_active=1
+            JOIN users target ON target.id=r.target_user_id
+                              AND target.role='LEADER' AND target.is_active=1
             WHERE r.assignment_type='EMPLOYEE_KASIE'
               AND r.source_user_id=? AND r.target_user_id=?
               AND r.department_id=? AND r.is_active=1
