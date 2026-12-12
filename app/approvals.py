@@ -176,8 +176,8 @@ def list_approvals(user):
                  ar.reviewer_id, a.reviewer_id AS decided_by,
                  a.decision, a.note, a.decided_at, s.ss_number, s.title,
                  s.status AS submission_status, s.department_id,
-                 d.name AS department_name, submitter.full_name AS submitter_name,
-                 submitter.role AS submitter_role
+                 d.name AS department_name, submitter.id AS submitter_id,
+                 submitter.full_name AS submitter_name, submitter.role AS submitter_role
           FROM ss_approvals a
           LEFT JOIN ss_approval_recipients ar
             ON ar.approval_id=a.id AND ar.reviewer_id=?
@@ -187,11 +187,23 @@ def list_approvals(user):
           WHERE 1=1
         """
 
-        if not _is_admin(user):
-            sql += " AND ar.reviewer_id IS NOT NULL"
-
         sql += " ORDER BY s.submitted_at DESC,s.id DESC,a.id"
         rows = [dict(r) for r in conn.execute(sql, params).fetchall()]
+
+        if not _is_admin(user):
+            visible_rows = []
+            for row in rows:
+                routed = _is_current_routed_reviewer(
+                    conn,
+                    {"submitted_by": row["submitter_id"], "department_id": row["department_id"]},
+                    row["approval_level"],
+                    user["id"],
+                )
+                if row["reviewer_id"] == user["id"] or routed:
+                    if routed and row["decision"] == "PENDING":
+                        row["reviewer_id"] = user["id"]
+                    visible_rows.append(row)
+            rows = visible_rows
 
         for row in rows:
             row["approval_label"] = LEVEL_LABELS.get(
@@ -472,13 +484,17 @@ def decide(user, submission_id):
 
         approval = conn.execute("""
             SELECT a.* FROM ss_approvals a
-            JOIN ss_approval_recipients ar ON ar.approval_id=a.id
-            WHERE a.submission_id=? AND ar.reviewer_id=? AND a.decision='PENDING'
-            ORDER BY CASE a.approval_level WHEN 'LEADER' THEN 1 WHEN 'SUPERVISOR' THEN 2 ELSE 3 END
+            WHERE a.submission_id=? AND a.decision='PENDING'
+              AND a.approval_level=?
+            ORDER BY a.id
             LIMIT 1
-        """, (submission_id, user["id"])).fetchone()
+        """, (
+            submission_id,
+            next((level for level, expected in EXPECTED_STATUS.items()
+                  if expected == str(submission["status"] or "").upper()), ""),
+        )).fetchone()
         if not approval:
-            return jsonify(success=False, message="Tidak ada tugas approval aktif untuk akun ini."), 403
+            return jsonify(success=False, message="Tidak ada tahap approval aktif untuk suggestion ini."), 403
 
         level = approval["approval_level"]
         if not _is_current_routed_reviewer(conn, submission, level, user["id"]):
