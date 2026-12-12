@@ -118,17 +118,23 @@ def _is_current_routed_reviewer(conn, submission, level, user_id):
             return conn.execute("""
                 SELECT 1
                 FROM ss_routing_assignments r
-                JOIN users target ON target.id=r.target_user_id AND target.is_active=1
+                JOIN users source ON source.id=r.source_user_id
+                                  AND source.role='LEADER' AND source.is_active=1
+                JOIN users target ON target.id=r.target_user_id
+                                  AND target.role='SUPERVISOR' AND target.is_active=1
                 WHERE r.assignment_type='KASIE_SUPERVISOR'
                   AND r.source_user_id=? AND r.target_user_id=? AND r.is_active=1
             """, (submitter_id, user_id)).fetchone() is not None
         return conn.execute("""
             SELECT 1
             FROM ss_routing_assignments ek
+            JOIN users kasie ON kasie.id=ek.target_user_id
+                              AND kasie.role='LEADER' AND kasie.is_active=1
             JOIN ss_routing_assignments ks
               ON ks.assignment_type='KASIE_SUPERVISOR'
              AND ks.source_user_id=ek.target_user_id AND ks.is_active=1
-            JOIN users target ON target.id=ks.target_user_id AND target.is_active=1
+            JOIN users target ON target.id=ks.target_user_id
+                              AND target.role='SUPERVISOR' AND target.is_active=1
             WHERE ek.assignment_type='EMPLOYEE_KASIE'
               AND ek.source_user_id=? AND ek.department_id=? AND ek.is_active=1
               AND ks.target_user_id=?
@@ -138,7 +144,8 @@ def _is_current_routed_reviewer(conn, submission, level, user_id):
         return conn.execute("""
             SELECT 1
             FROM ss_routing_assignments r
-            JOIN users target ON target.id=r.target_user_id AND target.is_active=1
+            JOIN users target ON target.id=r.target_user_id
+                              AND target.role='MANAGER' AND target.is_active=1
             WHERE r.assignment_type='GLOBAL_MANAGER'
               AND r.target_user_id=? AND r.is_active=1
         """, (user_id,)).fetchone() is not None
