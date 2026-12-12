@@ -86,6 +86,65 @@ def _active_approvers(conn, department_id, level, exclude_user_id=None, submitte
     return conn.execute(sql, params).fetchall()
 
 
+def _is_current_routed_reviewer(conn, submission, level, user_id):
+    """Enforce current explicit reporting lines in addition to legacy recipient snapshots.
+
+    Recipient rows remain as audit/history snapshots, but they do not grant approval
+    authority when the active Employee→KaSie→Supervisor/Global Manager route differs.
+    """
+    submitter_id = int(submission["submitted_by"])
+    department_id = int(submission["department_id"])
+
+    if level == "LEADER":
+        if str(submission["submitted_by"] and submission.get("submitter_role") or "").upper() not in ("", "EMPLOYEE"):
+            return False
+        return conn.execute("""
+            SELECT 1
+            FROM ss_routing_assignments r
+            JOIN users target ON target.id=r.target_user_id AND target.is_active=1
+            WHERE r.assignment_type='EMPLOYEE_KASIE'
+              AND r.source_user_id=? AND r.target_user_id=?
+              AND r.department_id=? AND r.is_active=1
+        """, (submitter_id, user_id, department_id)).fetchone() is not None
+
+    if level == "SUPERVISOR":
+        submitter = conn.execute(
+            "SELECT role FROM users WHERE id=?", (submitter_id,)
+        ).fetchone()
+        if not submitter:
+            return False
+        if submitter["role"] == "LEADER":
+            return conn.execute("""
+                SELECT 1
+                FROM ss_routing_assignments r
+                JOIN users target ON target.id=r.target_user_id AND target.is_active=1
+                WHERE r.assignment_type='KASIE_SUPERVISOR'
+                  AND r.source_user_id=? AND r.target_user_id=? AND r.is_active=1
+            """, (submitter_id, user_id)).fetchone() is not None
+        return conn.execute("""
+            SELECT 1
+            FROM ss_routing_assignments ek
+            JOIN ss_routing_assignments ks
+              ON ks.assignment_type='KASIE_SUPERVISOR'
+             AND ks.source_user_id=ek.target_user_id AND ks.is_active=1
+            JOIN users target ON target.id=ks.target_user_id AND target.is_active=1
+            WHERE ek.assignment_type='EMPLOYEE_KASIE'
+              AND ek.source_user_id=? AND ek.department_id=? AND ek.is_active=1
+              AND ks.target_user_id=?
+        """, (submitter_id, department_id, user_id)).fetchone() is not None
+
+    if level == "MANAGER":
+        return conn.execute("""
+            SELECT 1
+            FROM ss_routing_assignments r
+            JOIN users target ON target.id=r.target_user_id AND target.is_active=1
+            WHERE r.assignment_type='GLOBAL_MANAGER'
+              AND r.target_user_id=? AND r.is_active=1
+        """, (user_id,)).fetchone() is not None
+
+    return False
+
+
 def _create_stage(conn, submission_id, level, reviewers, note="Menunggu keputusan"):
     cur = conn.execute("""
         INSERT INTO ss_approvals(submission_id,approval_level,reviewer_id,decision)
@@ -145,12 +204,22 @@ def list_approvals(user):
                     < LEVEL_ORDER.get(row["approval_level"], 99)
             ]
 
+            submission_for_route = {
+                "submitted_by": conn.execute(
+                    "SELECT submitted_by FROM ss_submissions WHERE id=?",
+                    (row["submission_id"],)
+                ).fetchone()["submitted_by"],
+                "department_id": row["department_id"],
+            }
             row["can_decide"] = (
                 row["decision"] == "PENDING"
                 and row["reviewer_id"] == user["id"]
                 and all(x["decision"] == "APPROVED" for x in earlier)
                 and row["submission_status"]
                     == EXPECTED_STATUS.get(row["approval_level"])
+                and _is_current_routed_reviewer(
+                    conn, submission_for_route, row["approval_level"], user["id"]
+                )
             )
 
         if status:
@@ -411,6 +480,12 @@ def decide(user, submission_id):
             return jsonify(success=False, message="Tidak ada tugas approval aktif untuk akun ini."), 403
 
         level = approval["approval_level"]
+        if not _is_current_routed_reviewer(conn, submission, level, user["id"]):
+            return jsonify(
+                success=False,
+                message="Anda bukan approver yang ditugaskan pada jalur approval aktif untuk suggestion ini."
+            ), 403
+
         if str(submission["status"] or "").upper() != EXPECTED_STATUS.get(level):
             return jsonify(success=False, message="Tahap approval ini belum aktif atau status suggestion sudah berubah."), 409
 
