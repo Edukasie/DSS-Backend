@@ -218,3 +218,65 @@ def apply_dss_migrations(conn):
         "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (?, CURRENT_TIMESTAMP)",
         ("003_sequential_approval_kasie",)
     )
+
+    # Multi-approver recipients: one stage decision, many eligible reviewers.
+    conn.executescript("""
+    CREATE TABLE IF NOT EXISTS ss_approval_recipients (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        approval_id INTEGER NOT NULL REFERENCES ss_approvals(id) ON DELETE CASCADE,
+        reviewer_id INTEGER NOT NULL REFERENCES users(id),
+        assigned_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE(approval_id, reviewer_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_approval_recipients_reviewer
+        ON ss_approval_recipients(reviewer_id, approval_id);
+    """)
+    # Backfill existing single-reviewer tasks without changing their decisions.
+    conn.execute("""
+        INSERT OR IGNORE INTO ss_approval_recipients(approval_id, reviewer_id)
+        SELECT id, reviewer_id FROM ss_approvals WHERE reviewer_id IS NOT NULL
+    """)
+    conn.execute(
+        "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (?, CURRENT_TIMESTAMP)",
+        ("004_multi_approver_recipients",)
+    )
+
+
+    # Explicit reporting lines: Employee -> one KaSie -> one Supervisor,
+    # plus one global Manager. Historical rows remain for auditability.
+    conn.executescript("""
+    CREATE TABLE IF NOT EXISTS ss_routing_assignments (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        assignment_type TEXT NOT NULL CHECK(assignment_type IN (
+            'EMPLOYEE_KASIE','KASIE_SUPERVISOR','GLOBAL_MANAGER'
+        )),
+        source_user_id INTEGER REFERENCES users(id),
+        target_user_id INTEGER NOT NULL REFERENCES users(id),
+        department_id INTEGER REFERENCES departments(id),
+        is_active INTEGER NOT NULL DEFAULT 1 CHECK(is_active IN (0,1)),
+        created_by INTEGER REFERENCES users(id),
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        ended_at TEXT,
+        CHECK (
+            (assignment_type='GLOBAL_MANAGER' AND source_user_id IS NULL AND department_id IS NULL)
+            OR
+            (assignment_type IN ('EMPLOYEE_KASIE','KASIE_SUPERVISOR') AND source_user_id IS NOT NULL AND department_id IS NOT NULL)
+        ),
+        CHECK(source_user_id IS NULL OR source_user_id <> target_user_id)
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS uq_active_employee_kasie
+        ON ss_routing_assignments(source_user_id)
+        WHERE assignment_type='EMPLOYEE_KASIE' AND is_active=1;
+    CREATE UNIQUE INDEX IF NOT EXISTS uq_active_kasie_supervisor
+        ON ss_routing_assignments(source_user_id)
+        WHERE assignment_type='KASIE_SUPERVISOR' AND is_active=1;
+    CREATE UNIQUE INDEX IF NOT EXISTS uq_active_global_manager
+        ON ss_routing_assignments(assignment_type)
+        WHERE assignment_type='GLOBAL_MANAGER' AND is_active=1;
+    CREATE INDEX IF NOT EXISTS idx_routing_target_active
+        ON ss_routing_assignments(target_user_id, assignment_type, is_active);
+    """)
+    conn.execute(
+        "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (?, CURRENT_TIMESTAMP)",
+        ("005_explicit_approval_routing",)
+    )
