@@ -27,16 +27,19 @@ def _can_view(conn, user, submission_id):
     if user["role"] == "ADMIN":
         return True
     row = conn.execute("""
-        SELECT s.id
+        SELECT 1
         FROM ss_submissions s
         LEFT JOIN ss_contributors c ON c.submission_id = s.id
         WHERE s.id = ? AND (
-            s.submitted_by = ? OR c.user_id = ? OR EXISTS (
-                SELECT 1 FROM ss_approvals a
-                WHERE a.submission_id = s.id AND a.reviewer_id = ?
+            s.submitted_by = ? OR c.user_id = ?
+            OR EXISTS (
+                SELECT 1 FROM ss_approval_recipients ar
+                JOIN ss_approvals a ON a.id=ar.approval_id
+                WHERE a.submission_id=s.id AND ar.reviewer_id=?
             )
+            OR (?='LEADER' AND s.department_id=?)
         )
-    """, (submission_id, user["id"], user["id"], user["id"])).fetchone()
+    """, (submission_id, user["id"], user["id"], user["id"], user["role"], user["department_id"])).fetchone()
     return bool(row)
 
 
@@ -125,8 +128,12 @@ def list_suggestions(user):
         WHERE 1=1
     """
     if user["role"] != "ADMIN":
-        sql += " AND (s.submitted_by = ? OR c.user_id = ?)"
-        params.extend([user["id"], user["id"]])
+        sql += """ AND (s.submitted_by = ? OR c.user_id = ? OR EXISTS (
+            SELECT 1 FROM ss_approval_recipients ar
+            JOIN ss_approvals a ON a.id=ar.approval_id
+            WHERE a.submission_id=s.id AND ar.reviewer_id=?
+        ) OR (?='LEADER' AND s.department_id=?))"""
+        params.extend([user["id"], user["id"], user["id"], user["role"], user["department_id"]])
     if status:
         sql += " AND UPPER(s.status) = ?"
         params.append(status)
@@ -304,10 +311,15 @@ def update_suggestion(user, submission_id):
 @suggestions_bp.post("/<int:submission_id>/submit")
 @require_user
 def submit_suggestion(user, submission_id):
+    from app.approvals import LEVELS, LEVEL_LABELS, _active_approvers, _create_stage
+
     with get_db_connection() as conn:
-        row = conn.execute(
-            "SELECT * FROM ss_submissions WHERE id = ?", (submission_id,)
-        ).fetchone()
+        row = conn.execute("""
+            SELECT s.*, submitter.role AS submitter_role
+            FROM ss_submissions s
+            JOIN users submitter ON submitter.id=s.submitted_by
+            WHERE s.id=?
+        """, (submission_id,)).fetchone()
         if not row:
             return jsonify(success=False, message="Suggestion tidak ditemukan."), 404
         if row["submitted_by"] != user["id"] and user["role"] != "ADMIN":
@@ -316,43 +328,47 @@ def submit_suggestion(user, submission_id):
             return jsonify(success=False, message="Hanya Draft atau suggestion yang diminta revisi yang dapat disubmit."), 409
         if not row["category_id"] or not row["condition_before"] or not row["improvement_action"] or not row["result_after"]:
             return jsonify(success=False, message="Lengkapi kategori, kondisi sebelum, tindakan improvement, dan hasil sesudah."), 400
-        assignments = conn.execute("""
-            SELECT approval_level,user_id FROM department_approvers
-            WHERE department_id=? AND is_active=1
-        """, (row["department_id"],)).fetchall()
-        assigned = {item["approval_level"]: item["user_id"] for item in assignments}
-        missing = [level for level in ("LEADER","SUPERVISOR","MANAGER") if level not in assigned]
-        if missing:
-            labels = {"LEADER":"KaSie","SUPERVISOR":"Supervisor","MANAGER":"Manager"}
-            return jsonify(success=False, message="Admin belum menetapkan approver: " + ", ".join(labels[x] for x in missing)), 409
-        existing_approvals = conn.execute("SELECT COUNT(*) AS n FROM ss_approvals WHERE submission_id=?", (submission_id,)).fetchone()["n"]
-        if existing_approvals:
-            for level in ("LEADER","SUPERVISOR","MANAGER"):
-                conn.execute("""
-                    UPDATE ss_approvals SET reviewer_id=?,decision='PENDING',note=NULL,decided_at=NULL
-                    WHERE submission_id=? AND approval_level=?
-                """, (assigned[level], submission_id, level))
-                conn.execute("""
-                    INSERT INTO ss_approval_history(submission_id,approval_level,reviewer_id,decision,note)
-                    VALUES(?,?,?,'PENDING','Suggestion dikirim ulang setelah revisi')
-                """, (submission_id, level, assigned[level]))
-        else:
-            for level in ("LEADER","SUPERVISOR","MANAGER"):
-                conn.execute("""
-                    INSERT INTO ss_approvals(submission_id,approval_level,reviewer_id,decision)
-                    VALUES(?,?,?,'PENDING')
-                """, (submission_id, level, assigned[level]))
-                conn.execute("""
-                    INSERT INTO ss_approval_history(submission_id,approval_level,reviewer_id,decision,note)
-                    VALUES(?,?,?,'PENDING','Menunggu keputusan')
-                """, (submission_id, level, assigned[level]))
+
+        # KaSie (role LEADER) bypasses the KaSie approval stage.
+        stages = ("SUPERVISOR", "MANAGER") if row["submitter_role"] == "LEADER" else LEVELS
+        routed = {}
+        for level in stages:
+            eligible = _active_approvers(
+                conn, row["department_id"], level,
+                exclude_user_id=row["submitted_by"], submitter_id=row["submitted_by"]
+            )
+            if not eligible:
+                return jsonify(
+                    success=False,
+                    message=f"Admin belum menetapkan approver aktif {LEVEL_LABELS[level]} selain pengusul."
+                ), 409
+            routed[level] = eligible
+
+        # Re-submission after revision starts a fresh decision cycle while preserving history.
+        old = conn.execute("SELECT id FROM ss_approvals WHERE submission_id=?", (submission_id,)).fetchall()
+        if old:
+            conn.execute("DELETE FROM ss_approvals WHERE submission_id=?", (submission_id,))
+        for level in stages:
+            _create_stage(conn, submission_id, level, routed[level],
+                          "Dikirim ulang setelah revisi" if old else "Menunggu keputusan")
+
+        first_level = stages[0]
+        first_status = {
+            "LEADER": "WAITING_KASIE",
+            "SUPERVISOR": "WAITING_SUPERVISOR",
+            "MANAGER": "WAITING_MANAGER",
+        }[first_level]
         conn.execute("""
             UPDATE ss_submissions
-            SET status='WAITING_KASIE', submitted_at=CURRENT_TIMESTAMP, updated_at=CURRENT_TIMESTAMP
+            SET status=?, submitted_at=CURRENT_TIMESTAMP, updated_at=CURRENT_TIMESTAMP
             WHERE id=?
-        """, (submission_id,))
+        """, (first_status, submission_id))
         conn.execute("""
-            INSERT INTO ss_activity_logs (submission_id, actor_id, action, description)
-            VALUES (?, ?, 'SUBMIT', 'Suggestion disubmit untuk approval KaSie')
-        """, (submission_id, user["id"]))
-    return jsonify(success=True, message="Suggestion berhasil disubmit."), 200
+            INSERT INTO ss_activity_logs (submission_id, actor_id, action, description, metadata_json)
+            VALUES (?, ?, 'SUBMIT', ?, ?)
+        """, (submission_id, user["id"],
+              "Suggestion disubmit untuk approval " + LEVEL_LABELS[first_level],
+              json.dumps({"workflow_levels": stages, "submitter_role": row["submitter_role"]})))
+    return jsonify(success=True, message="Suggestion berhasil disubmit.", data={
+        "id": submission_id, "status": first_status, "workflow_levels": stages
+    }), 200

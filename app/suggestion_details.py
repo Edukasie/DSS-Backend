@@ -32,11 +32,12 @@ def _submission(conn, user, submission_id):
             LEFT JOIN ss_contributors c ON c.submission_id=s.id
             WHERE s.id=? AND (
                 s.submitted_by=? OR c.user_id=? OR EXISTS (
-                    SELECT 1 FROM ss_approvals a
-                    WHERE a.submission_id=s.id AND a.reviewer_id=?
-                )
+                    SELECT 1 FROM ss_approval_recipients ar
+                    JOIN ss_approvals a ON a.id=ar.approval_id
+                    WHERE a.submission_id=s.id AND ar.reviewer_id=?
+                ) OR (?='LEADER' AND s.department_id=?)
             )
-        """, (submission_id, user["id"], user["id"], user["id"])).fetchone()
+        """, (submission_id, user["id"], user["id"], user["id"], user["role"], user["department_id"])).fetchone()
         if not visible:
             return None, (jsonify(success=False, message="Anda tidak memiliki akses."), 403)
     return row, None
