@@ -276,22 +276,36 @@ def save_assignment(user):
 
 
 @approvals_bp.delete("/assignments")
+@approvals_bp.delete("/assignments/<int:assignment_id>")
 @require_user
-def remove_assignment(user):
+def remove_assignment(user, assignment_id=None):
+    """Soft-disable an assignment; supports both v35 and legacy v34 URL shapes."""
     if not _is_admin(user):
         return jsonify(success=False, message="Hanya Admin yang dapat mengatur approver."), 403
 
-    try:
-        department_id = int(request.args.get("department_id"))
-        user_id = int(request.args.get("user_id"))
-    except (TypeError, ValueError):
-        return jsonify(success=False, message="Parameter departemen dan karyawan wajib diisi."), 400
-
-    level = str(request.args.get("approval_level") or "").upper()
-    if level not in LEVELS:
-        return jsonify(success=False, message="Level approval tidak valid."), 400
+    if assignment_id is None:
+        try:
+            department_id = int(request.args.get("department_id"))
+            user_id = int(request.args.get("user_id"))
+        except (TypeError, ValueError):
+            return jsonify(success=False, message="Parameter departemen dan karyawan wajib diisi."), 400
+        level = str(request.args.get("approval_level") or "").upper()
+        if level not in LEVELS:
+            return jsonify(success=False, message="Level approval tidak valid."), 400
 
     with get_db_connection() as conn:
+        if assignment_id is not None:
+            legacy_assignment = conn.execute("""
+                SELECT department_id,approval_level,user_id
+                FROM department_approvers
+                WHERE id=? AND is_active=1
+            """, (assignment_id,)).fetchone()
+            if not legacy_assignment:
+                return jsonify(success=False, message="Penugasan approver tidak ditemukan atau sudah nonaktif."), 404
+            department_id = int(legacy_assignment["department_id"])
+            level = str(legacy_assignment["approval_level"]).upper()
+            user_id = int(legacy_assignment["user_id"])
+
         assignment = conn.execute("""
             SELECT id FROM department_approvers
             WHERE department_id=? AND approval_level=? AND user_id=? AND is_active=1
