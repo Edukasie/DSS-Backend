@@ -329,8 +329,11 @@ def submit_suggestion(user, submission_id):
         if not row["category_id"] or not row["condition_before"] or not row["improvement_action"] or not row["result_after"]:
             return jsonify(success=False, message="Lengkapi kategori, kondisi sebelum, tindakan improvement, dan hasil sesudah."), 400
 
-        # KaSie (role LEADER) bypasses the KaSie approval stage.
-        stages = ("SUPERVISOR",) if row["submitter_role"] == "LEADER" else NEW_SUBMISSION_LEVELS
+        # Snapshot the configured workflow into approval rows at submission time.
+        # Later setting changes do not rewrite in-flight SS.
+        manager_enabled = _manager_final_enabled(conn)
+        base_stages = ("SUPERVISOR",) if row["submitter_role"] == "LEADER" else NEW_SUBMISSION_LEVELS
+        stages = base_stages + (("MANAGER",) if manager_enabled else ())
         routed = {}
         for level in stages:
             eligible = _active_approvers(
