@@ -8,10 +8,12 @@ from app.auth import get_current_user
 from app.db import get_db_connection
 
 approvals_bp = Blueprint("approvals", __name__, url_prefix="/api/approvals")
-LEVELS = ("LEADER", "SUPERVISOR", "MANAGER")
+# New submissions stop after Supervisor. MANAGER remains in the label/order/status maps
+# only so legacy in-flight approvals and their history remain readable.
+LEVELS = ("LEADER", "SUPERVISOR")
 LEVEL_LABELS = {"LEADER": "KaSie", "SUPERVISOR": "Supervisor", "MANAGER": "Manager"}
-LEVEL_ORDER = {level: index for index, level in enumerate(LEVELS)}
-NEXT_STATUS = {"LEADER": "WAITING_SUPERVISOR", "SUPERVISOR": "WAITING_MANAGER", "MANAGER": "APPROVED_FINAL"}
+LEVEL_ORDER = {"LEADER": 0, "SUPERVISOR": 1, "MANAGER": 2}
+NEXT_STATUS = {"LEADER": "WAITING_SUPERVISOR", "SUPERVISOR": "APPROVED_FINAL", "MANAGER": "APPROVED_FINAL"}
 EXPECTED_STATUS = {"LEADER": "WAITING_KASIE", "SUPERVISOR": "WAITING_SUPERVISOR", "MANAGER": "WAITING_MANAGER"}
 
 
@@ -549,7 +551,8 @@ def decide(user, submission_id):
             """, (submission_id, revision_no, user["id"], note, json.dumps(snapshot, default=str)))
 
         if decision == "APPROVED":
-            if level == "MANAGER":
+            if level in ("SUPERVISOR", "MANAGER"):
+                # Supervisor is final for new submissions; MANAGER is legacy only.
                 new_status = "APPROVED_FINAL"
                 conn.execute("UPDATE ss_submissions SET status=?,final_approved_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP WHERE id=?",
                              (new_status, submission_id))
