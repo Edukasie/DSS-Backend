@@ -11,7 +11,7 @@ approvals_bp = Blueprint("approvals", __name__, url_prefix="/api/approvals")
 # LEVELS includes all historical stages so legacy WAITING_MANAGER records remain actionable.
 # NEW_SUBMISSION_LEVELS controls only the route for newly submitted SS.
 LEVELS = ("LEADER", "SUPERVISOR", "MANAGER")
-NEW_SUBMISSION_LEVELS = ("LEADER", "SUPERVISOR")
+NEW_SUBMISSION_LEVELS = ("LEADER", "SUPERVISOR")  # Base route; Manager is appended from persisted workflow settings.
 LEVEL_LABELS = {"LEADER": "KaSie", "SUPERVISOR": "Supervisor", "MANAGER": "Manager"}
 LEVEL_ORDER = {"LEADER": 0, "SUPERVISOR": 1, "MANAGER": 2}
 NEXT_STATUS = {"LEADER": "WAITING_SUPERVISOR", "SUPERVISOR": "APPROVED_FINAL", "MANAGER": "APPROVED_FINAL"}
@@ -30,6 +30,14 @@ def require_user(fn):
 
 def _is_admin(user):
     return user["role"] == "ADMIN"
+
+
+def _manager_final_enabled(conn):
+    row = conn.execute("""
+        SELECT setting_value FROM dss_system_settings
+        WHERE setting_key='manager_final_enabled'
+    """).fetchone()
+    return bool(row and str(row["setting_value"]).strip() == "1")
 
 
 def _active_approvers(conn, department_id, level, exclude_user_id=None, submitter_id=None):
