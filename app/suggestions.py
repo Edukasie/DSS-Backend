@@ -311,7 +311,7 @@ def update_suggestion(user, submission_id):
 @suggestions_bp.post("/<int:submission_id>/submit")
 @require_user
 def submit_suggestion(user, submission_id):
-    from app.approvals import NEW_SUBMISSION_LEVELS, LEVEL_LABELS, _active_approvers, _create_stage
+    from app.approvals import NEW_SUBMISSION_LEVELS, LEVEL_LABELS, _active_approvers, _create_stage, _manager_final_enabled
 
     with get_db_connection() as conn:
         row = conn.execute("""
