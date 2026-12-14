@@ -181,6 +181,20 @@ def _create_stage(conn, submission_id, level, reviewers, note="Menunggu keputusa
     """, (submission_id, level, note))
 
 
+@approvals_bp.get("/workflow")
+@require_user
+def workflow_overview(user):
+    with get_db_connection() as conn:
+        manager_enabled = _manager_final_enabled(conn)
+    levels = ["LEADER", "SUPERVISOR"] + (["MANAGER"] if manager_enabled else [])
+    return jsonify(success=True, data={
+        "manager_final_enabled": manager_enabled,
+        "levels": levels,
+        "labels": [LEVEL_LABELS[level] for level in levels],
+        "stage_count": len(levels),
+    }), 200
+
+
 @approvals_bp.get("")
 @require_user
 def list_approvals(user):
