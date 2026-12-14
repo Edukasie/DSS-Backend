@@ -560,11 +560,38 @@ def decide(user, submission_id):
             """, (submission_id, revision_no, user["id"], note, json.dumps(snapshot, default=str)))
 
         if decision == "APPROVED":
-            if level in ("SUPERVISOR", "MANAGER"):
-                # Supervisor is final for new submissions; MANAGER is legacy only.
+            if level == "SUPERVISOR":
+                # The Manager approval row is the immutable workflow snapshot.
+                manager_stage = conn.execute("""
+                    SELECT id FROM ss_approvals
+                    WHERE submission_id=? AND approval_level='MANAGER'
+                """, (submission_id,)).fetchone()
+                if manager_stage:
+                    new_status = "WAITING_MANAGER"
+                    conn.execute(
+                        "UPDATE ss_submissions SET status=?,updated_at=CURRENT_TIMESTAMP WHERE id=?",
+                        (new_status, submission_id)
+                    )
+                else:
+                    new_status = "APPROVED_FINAL"
+                    conn.execute("""
+                        UPDATE ss_submissions
+                        SET status=?,final_approved_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP
+                        WHERE id=?
+                    """, (new_status, submission_id))
+            elif level == "MANAGER":
                 new_status = "APPROVED_FINAL"
-                conn.execute("UPDATE ss_submissions SET status=?,final_approved_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP WHERE id=?",
+                conn.execute("""
+                    UPDATE ss_submissions
+                    SET status=?,final_approved_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP
+                    WHERE id=?
+                """, (new_status, submission_id))
+            else:
+                new_status = NEXT_STATUS[level]
+                conn.execute("UPDATE ss_submissions SET status=?,updated_at=CURRENT_TIMESTAMP WHERE id=?",
                              (new_status, submission_id))
+
+            if new_status == "APPROVED_FINAL":
                 members = {int(submission["submitted_by"])}
                 members.update(int(m["user_id"]) for m in conn.execute(
                     "SELECT user_id FROM ss_contributors WHERE submission_id=?", (submission_id,)).fetchall())
@@ -573,10 +600,6 @@ def decide(user, submission_id):
                         INSERT OR IGNORE INTO ss_kpi_points(submission_id,user_id,points,reason)
                         VALUES(?,?,1,'FINAL_APPROVAL')
                     """, (submission_id, member_id))
-            else:
-                new_status = NEXT_STATUS[level]
-                conn.execute("UPDATE ss_submissions SET status=?,updated_at=CURRENT_TIMESTAMP WHERE id=?",
-                             (new_status, submission_id))
         elif decision == "REVISION":
             new_status = "REVISION_REQUESTED"
             conn.execute("UPDATE ss_submissions SET status=?,updated_at=CURRENT_TIMESTAMP WHERE id=?",
