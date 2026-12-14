@@ -330,7 +330,7 @@ def submit_suggestion(user, submission_id):
             return jsonify(success=False, message="Lengkapi kategori, kondisi sebelum, tindakan improvement, dan hasil sesudah."), 400
 
         # KaSie (role LEADER) bypasses the KaSie approval stage.
-        stages = ("SUPERVISOR", "MANAGER") if row["submitter_role"] == "LEADER" else LEVELS
+        stages = ("SUPERVISOR",) if row["submitter_role"] == "LEADER" else LEVELS
         routed = {}
         for level in stages:
             eligible = _active_approvers(
@@ -356,7 +356,6 @@ def submit_suggestion(user, submission_id):
         first_status = {
             "LEADER": "WAITING_KASIE",
             "SUPERVISOR": "WAITING_SUPERVISOR",
-            "MANAGER": "WAITING_MANAGER",
         }[first_level]
         conn.execute("""
             UPDATE ss_submissions
