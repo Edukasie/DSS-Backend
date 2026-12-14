@@ -8,9 +8,10 @@ from app.auth import get_current_user
 from app.db import get_db_connection
 
 approvals_bp = Blueprint("approvals", __name__, url_prefix="/api/approvals")
-# New submissions stop after Supervisor. MANAGER remains in the label/order/status maps
-# only so legacy in-flight approvals and their history remain readable.
-LEVELS = ("LEADER", "SUPERVISOR")
+# LEVELS includes all historical stages so legacy WAITING_MANAGER records remain actionable.
+# NEW_SUBMISSION_LEVELS controls only the route for newly submitted SS.
+LEVELS = ("LEADER", "SUPERVISOR", "MANAGER")
+NEW_SUBMISSION_LEVELS = ("LEADER", "SUPERVISOR")
 LEVEL_LABELS = {"LEADER": "KaSie", "SUPERVISOR": "Supervisor", "MANAGER": "Manager"}
 LEVEL_ORDER = {"LEADER": 0, "SUPERVISOR": 1, "MANAGER": 2}
 NEXT_STATUS = {"LEADER": "WAITING_SUPERVISOR", "SUPERVISOR": "APPROVED_FINAL", "MANAGER": "APPROVED_FINAL"}
