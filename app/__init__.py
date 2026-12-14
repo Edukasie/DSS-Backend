@@ -39,14 +39,30 @@ def create_app():
     app = Flask(__name__)
     app.config.from_object(Config)
 
+    # Accept either the parsed list from config.py or a comma-separated
+    # environment value supplied by a hosting WSGI configuration.
+    configured_origins = app.config.get("FRONTEND_ORIGINS", [])
+    if isinstance(configured_origins, str):
+        configured_origins = configured_origins.split(",")
+    frontend_origins = [
+        str(origin).strip().rstrip("/")
+        for origin in configured_origins
+        if str(origin).strip()
+    ]
+
+    # Match every nested API endpoint. The previous /api/* expression
+    # matched only the /api/ prefix and did not cover /api/dashboard/summary.
     CORS(
         app,
         resources={
-            r"/api/*": {
-                "origins": app.config["FRONTEND_ORIGINS"]
+            r"^/api/.*$": {
+                "origins": frontend_origins,
+                "methods": ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+                "allow_headers": ["Authorization", "Content-Type"],
+                "max_age": 600,
             }
         },
-        supports_credentials=True
+        supports_credentials=True,
     )
 
     app.register_blueprint(auth_bp)
