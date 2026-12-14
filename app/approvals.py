@@ -217,6 +217,11 @@ def list_approvals(user):
           LEFT JOIN departments d ON d.id=s.department_id
           LEFT JOIN users submitter ON submitter.id=s.submitted_by
           WHERE 1=1
+            AND NOT (
+                a.approval_level='MANAGER'
+                AND a.decision='PENDING'
+                AND s.status='APPROVED_FINAL'
+            )
         """
 
         sql += " ORDER BY s.submitted_at DESC,s.id DESC,a.id"
