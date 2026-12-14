@@ -311,7 +311,7 @@ def update_suggestion(user, submission_id):
 @suggestions_bp.post("/<int:submission_id>/submit")
 @require_user
 def submit_suggestion(user, submission_id):
-    from app.approvals import LEVELS, LEVEL_LABELS, _active_approvers, _create_stage
+    from app.approvals import NEW_SUBMISSION_LEVELS, LEVEL_LABELS, _active_approvers, _create_stage
 
     with get_db_connection() as conn:
         row = conn.execute("""
@@ -330,7 +330,7 @@ def submit_suggestion(user, submission_id):
             return jsonify(success=False, message="Lengkapi kategori, kondisi sebelum, tindakan improvement, dan hasil sesudah."), 400
 
         # KaSie (role LEADER) bypasses the KaSie approval stage.
-        stages = ("SUPERVISOR",) if row["submitter_role"] == "LEADER" else LEVELS
+        stages = ("SUPERVISOR",) if row["submitter_role"] == "LEADER" else NEW_SUBMISSION_LEVELS
         routed = {}
         for level in stages:
             eligible = _active_approvers(
