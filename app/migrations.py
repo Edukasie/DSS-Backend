@@ -280,3 +280,21 @@ def apply_dss_migrations(conn):
         "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (?, CURRENT_TIMESTAMP)",
         ("005_explicit_approval_routing",)
     )
+
+    # Runtime approval mode. The default preserves the current Supervisor-final workflow.
+    conn.executescript("""
+    CREATE TABLE IF NOT EXISTS dss_system_settings (
+        setting_key TEXT PRIMARY KEY,
+        setting_value TEXT NOT NULL,
+        updated_by INTEGER REFERENCES users(id),
+        updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+    """)
+    conn.execute("""
+        INSERT OR IGNORE INTO dss_system_settings(setting_key,setting_value)
+        VALUES('manager_final_enabled','0')
+    """)
+    conn.execute(
+        "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (?, CURRENT_TIMESTAMP)",
+        ("006_workflow_mode_settings",)
+    )
