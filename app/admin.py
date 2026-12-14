@@ -524,3 +524,79 @@ def set_department_status(department_id):
         message="Departemen berhasil diaktifkan." if active else "Departemen berhasil dinonaktifkan."
     ), 200
 
+
+
+@admin_bp.get("/workflow-settings")
+@admin_required
+def get_workflow_settings():
+    with get_db_connection() as conn:
+        row = conn.execute("""
+            SELECT setting_value FROM dss_system_settings
+            WHERE setting_key='manager_final_enabled'
+        """).fetchone()
+        manager = conn.execute("""
+            SELECT u.id, u.full_name, u.employee_id
+            FROM ss_routing_assignments r
+            JOIN users u ON u.id=r.target_user_id
+            WHERE r.assignment_type='GLOBAL_MANAGER'
+              AND r.is_active=1 AND u.is_active=1 AND u.role='MANAGER'
+            LIMIT 1
+        """).fetchone()
+    enabled = bool(row and str(row["setting_value"]).strip() == "1")
+    return jsonify(success=True, data={
+        "manager_final_enabled": enabled,
+        "manager": dict(manager) if manager else None,
+        "effective_scope": "SS yang disubmit setelah pengaturan disimpan",
+    }), 200
+
+
+@admin_bp.put("/workflow-settings")
+@admin_required
+def update_workflow_settings():
+    data = request.get_json(silent=True) or {}
+    enabled = data.get("manager_final_enabled")
+    if not isinstance(enabled, bool):
+        return jsonify(success=False, message="manager_final_enabled harus bernilai true atau false."), 400
+
+    admin_user = get_current_user()
+    with get_db_connection() as conn:
+        manager = conn.execute("""
+            SELECT u.id, u.full_name
+            FROM ss_routing_assignments r
+            JOIN users u ON u.id=r.target_user_id
+            WHERE r.assignment_type='GLOBAL_MANAGER'
+              AND r.is_active=1 AND u.is_active=1 AND u.role='MANAGER'
+            LIMIT 1
+        """).fetchone()
+
+        if enabled and not manager:
+            return jsonify(
+                success=False,
+                message="Manager belum memiliki penugasan Global Manager yang aktif. Atur penugasan Manager terlebih dahulu."
+            ), 409
+
+        value = "1" if enabled else "0"
+        conn.execute("""
+            INSERT INTO dss_system_settings(setting_key,setting_value,updated_by,updated_at)
+            VALUES('manager_final_enabled',?,?,CURRENT_TIMESTAMP)
+            ON CONFLICT(setting_key) DO UPDATE SET
+                setting_value=excluded.setting_value,
+                updated_by=excluded.updated_by,
+                updated_at=CURRENT_TIMESTAMP
+        """, (value, admin_user["id"]))
+
+        conn.execute("""
+            INSERT INTO ss_activity_logs(actor_id,action,description,metadata_json)
+            VALUES(?,?,?,?)
+        """, (
+            admin_user["id"],
+            "WORKFLOW_MODE_CHANGED",
+            "Workflow approval diubah: " + ("Manager sebagai persetujuan akhir" if enabled else "Supervisor sebagai persetujuan akhir"),
+            json.dumps({"manager_final_enabled": enabled})
+        ))
+
+    return jsonify(
+        success=True,
+        message="Workflow berhasil diperbarui. Pengaturan berlaku untuk SS yang disubmit setelah perubahan.",
+        data={"manager_final_enabled": enabled}
+    ), 200
