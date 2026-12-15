@@ -55,6 +55,15 @@ class WeightedKpiAssessmentTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "tepat 100%"):
             _build_weighted_assessment(self.conn, self.submission, payload)
 
+    def test_rejects_99_99_percent_total(self):
+        payload = self.payload(members=[
+            {"user_id": 1, "contribution_percent": 50},
+            {"user_id": 2, "contribution_percent": 30},
+            {"user_id": 3, "contribution_percent": 19.99},
+        ])
+        with self.assertRaisesRegex(ValueError, "tepat 100%"):
+            _build_weighted_assessment(self.conn, self.submission, payload)
+
     def test_requires_submitter_and_every_contributor(self):
         payload = self.payload(members=[
             {"user_id": 1, "contribution_percent": 60},
