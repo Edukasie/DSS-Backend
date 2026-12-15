@@ -82,7 +82,7 @@ def _build_weighted_assessment(conn, submission, payload):
 
     if set(shares) != expected:
         raise ValueError("Daftar anggota penilaian harus sama dengan pengusul dan seluruh kontributor SS.")
-    if abs(sum(shares.values()) - 100.0) > 0.01:
+    if abs(sum(shares.values()) - 100.0) > 0.001:
         raise ValueError("Total persentase kontribusi seluruh anggota harus tepat 100%.")
 
     ordered_ids = sorted(shares)
