@@ -105,7 +105,7 @@ def apply_dss_migrations(conn):
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         submission_id INTEGER NOT NULL REFERENCES ss_submissions(id) ON DELETE CASCADE,
         user_id INTEGER NOT NULL REFERENCES users(id),
-        points INTEGER NOT NULL DEFAULT 1 CHECK(points > 0),
+        points REAL NOT NULL DEFAULT 1 CHECK(points > 0),
         reason TEXT NOT NULL DEFAULT 'FINAL_APPROVAL',
         awarded_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
         UNIQUE(submission_id, user_id, reason)
