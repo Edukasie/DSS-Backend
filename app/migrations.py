@@ -280,3 +280,38 @@ def apply_dss_migrations(conn):
         "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (?, CURRENT_TIMESTAMP)",
         ("005_explicit_approval_routing",)
     )
+
+
+    # Weighted KPI assessment: append-only supervisor scoring and per-member shares.
+    conn.executescript("""
+    CREATE TABLE IF NOT EXISTS ss_kpi_assessments (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        submission_id INTEGER NOT NULL REFERENCES ss_submissions(id) ON DELETE CASCADE,
+        assessment_version INTEGER NOT NULL,
+        reviewer_id INTEGER NOT NULL REFERENCES users(id),
+        impact_score REAL NOT NULL CHECK(impact_score >= 0 AND impact_score <= 5),
+        effort_score REAL NOT NULL CHECK(effort_score >= 0 AND effort_score <= 3),
+        sustainability_score REAL NOT NULL CHECK(sustainability_score >= 0 AND sustainability_score <= 2),
+        total_score REAL NOT NULL CHECK(total_score > 0 AND total_score <= 10),
+        assessment_note TEXT,
+        locked_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE(submission_id, assessment_version)
+    );
+    CREATE TABLE IF NOT EXISTS ss_kpi_assessment_members (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        assessment_id INTEGER NOT NULL REFERENCES ss_kpi_assessments(id) ON DELETE CASCADE,
+        user_id INTEGER NOT NULL REFERENCES users(id),
+        contribution_percent REAL NOT NULL CHECK(contribution_percent >= 0 AND contribution_percent <= 100),
+        awarded_points REAL NOT NULL CHECK(awarded_points >= 0),
+        UNIQUE(assessment_id, user_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_kpi_assessment_submission
+        ON ss_kpi_assessments(submission_id, assessment_version);
+    CREATE INDEX IF NOT EXISTS idx_kpi_assessment_member_user
+        ON ss_kpi_assessment_members(user_id, assessment_id);
+    """)
+    conn.execute(
+        "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (?, CURRENT_TIMESTAMP)",
+        ("006_weighted_kpi_assessment",)
+    )
