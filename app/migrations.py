@@ -313,5 +313,5 @@ def apply_dss_migrations(conn):
     """)
     conn.execute(
         "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (?, CURRENT_TIMESTAMP)",
-        ("006_weighted_kpi_assessment",)
+        ("007_weighted_kpi_assessment",)
     )
