@@ -840,9 +840,7 @@ def list_historical_assessments(user):
         rows=_historical_assessment_rows(conn,user)
         if user["role"]=="ADMIN":
             total=conn.execute("""
-                SELECT COUNT(*) AS n FROM ss_submissions s
-                WHERE s.status='APPROVED_FINAL'
-                  AND NOT EXISTS (SELECT 1 FROM ss_kpi_points p WHERE p.submission_id=s.id)
+                SELECT COUNT(*) AS n FROM ss_submissions WHERE status='APPROVED_FINAL'
             """).fetchone()["n"]
             assessed=conn.execute("""
                 SELECT COUNT(DISTINCT a.submission_id) AS n
