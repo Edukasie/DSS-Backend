@@ -17,6 +17,106 @@ LEVEL_ORDER = {"LEADER": 0, "SUPERVISOR": 1, "MANAGER": 2}
 NEXT_STATUS = {"LEADER": "WAITING_SUPERVISOR", "SUPERVISOR": "APPROVED_FINAL", "MANAGER": "APPROVED_FINAL"}
 EXPECTED_STATUS = {"LEADER": "WAITING_KASIE", "SUPERVISOR": "WAITING_SUPERVISOR", "MANAGER": "WAITING_MANAGER"}
 
+def _build_weighted_assessment(conn, submission, payload):
+    """Validate a Supervisor's locked score and exact 100% member allocation."""
+    import math
+
+    if not isinstance(payload, dict):
+        raise ValueError("Penilaian berbobot wajib diisi sebelum approval Supervisor.")
+
+    def score(name, label, maximum):
+        try:
+            value = float(payload.get(name))
+        except (TypeError, ValueError):
+            raise ValueError(f"Nilai {label} wajib berupa angka.")
+        if not math.isfinite(value) or value < 0 or value > maximum:
+            raise ValueError(f"Nilai {label} harus antara 0 sampai {maximum}.")
+        return value
+
+    impact = score("impact_score", "dampak improvement", 5)
+    effort = score("effort_score", "kesulitan dan usaha", 3)
+    sustainability = score("sustainability_score", "keberlanjutan", 2)
+    total = round(impact + effort + sustainability, 2)
+    if total <= 0 or total > 10:
+        raise ValueError("Total nilai SS harus lebih dari 0 dan maksimal 10 poin.")
+
+    expected = {int(submission["submitted_by"])}
+    expected.update(int(row["user_id"]) for row in conn.execute(
+        "SELECT user_id FROM ss_contributors WHERE submission_id=?",
+        (submission["id"],)
+    ).fetchall())
+
+    raw_members = payload.get("members")
+    if not isinstance(raw_members, list) or not raw_members:
+        raise ValueError("Pembagian kontribusi seluruh anggota wajib diisi.")
+
+    shares = {}
+    for member in raw_members:
+        if not isinstance(member, dict):
+            raise ValueError("Format anggota penilaian tidak valid.")
+        try:
+            user_id = int(member.get("user_id"))
+            percent = float(member.get("contribution_percent"))
+        except (TypeError, ValueError):
+            raise ValueError("ID anggota dan persentase kontribusi wajib berupa angka.")
+        if user_id in shares:
+            raise ValueError("Anggota tidak boleh tercantum lebih dari satu kali.")
+        if not math.isfinite(percent) or percent < 0 or percent > 100:
+            raise ValueError("Persentase kontribusi harus antara 0 sampai 100.")
+        shares[user_id] = percent
+
+    if set(shares) != expected:
+        raise ValueError("Daftar anggota penilaian harus sama dengan pengusul dan seluruh kontributor SS.")
+    if abs(sum(shares.values()) - 100.0) > 0.01:
+        raise ValueError("Total persentase kontribusi seluruh anggota harus tepat 100%.")
+
+    ordered_ids = sorted(shares)
+    awarded = {user_id: round(total * shares[user_id] / 100.0, 2) for user_id in ordered_ids}
+    if ordered_ids:
+        awarded[ordered_ids[-1]] = round(
+            awarded[ordered_ids[-1]] + total - sum(awarded.values()), 2
+        )
+
+    return {
+        "impact_score": impact,
+        "effort_score": effort,
+        "sustainability_score": sustainability,
+        "total_score": total,
+        "assessment_note": str(payload.get("assessment_note") or "").strip()[:3000],
+        "shares": shares,
+        "awarded": awarded,
+    }
+
+
+def _store_weighted_assessment(conn, submission_id, reviewer_id, assessment):
+    version = conn.execute(
+        "SELECT COALESCE(MAX(assessment_version), 0) + 1 AS next_version "
+        "FROM ss_kpi_assessments WHERE submission_id=?",
+        (submission_id,)
+    ).fetchone()["next_version"]
+    cur = conn.execute("""
+        INSERT INTO ss_kpi_assessments(
+            submission_id,assessment_version,reviewer_id,impact_score,
+            effort_score,sustainability_score,total_score,assessment_note,locked_at
+        ) VALUES(?,?,?,?,?,?,?,?,CURRENT_TIMESTAMP)
+    """, (
+        submission_id, version, reviewer_id, assessment["impact_score"],
+        assessment["effort_score"], assessment["sustainability_score"],
+        assessment["total_score"], assessment["assessment_note"]
+    ))
+    assessment_id = cur.lastrowid
+    conn.executemany("""
+        INSERT INTO ss_kpi_assessment_members(
+            assessment_id,user_id,contribution_percent,awarded_points
+        ) VALUES(?,?,?,?)
+    """, [
+        (assessment_id, user_id, assessment["shares"][user_id], assessment["awarded"][user_id])
+        for user_id in sorted(assessment["shares"])
+    ])
+    return assessment_id
+
+
+
 
 def require_user(fn):
     @wraps(fn)
@@ -507,6 +607,16 @@ def decide(user, submission_id):
             return jsonify(success=False, message="Tidak ada tahap approval aktif untuk suggestion ini."), 403
 
         level = approval["approval_level"]
+
+        weighted_assessment = None
+        if decision == "APPROVED" and level == "SUPERVISOR":
+            try:
+                weighted_assessment = _build_weighted_assessment(
+                    conn, submission, data.get("assessment")
+                )
+            except ValueError as exc:
+                return jsonify(success=False, message=str(exc)), 400
+
         if not _is_current_routed_reviewer(conn, submission, level, user["id"]):
             return jsonify(
                 success=False,
@@ -537,6 +647,11 @@ def decide(user, submission_id):
             VALUES(?,?,?,?,?,CURRENT_TIMESTAMP)
         """, (submission_id, level, user["id"], decision, note))
 
+        if weighted_assessment is not None:
+            _store_weighted_assessment(
+                conn, submission_id, user["id"], weighted_assessment
+            )
+
         if decision == "REVISION":
             snapshot = {
                 "submission": dict(submission),
@@ -557,14 +672,32 @@ def decide(user, submission_id):
                 new_status = "APPROVED_FINAL"
                 conn.execute("UPDATE ss_submissions SET status=?,final_approved_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP WHERE id=?",
                              (new_status, submission_id))
-                members = {int(submission["submitted_by"])}
-                members.update(int(m["user_id"]) for m in conn.execute(
-                    "SELECT user_id FROM ss_contributors WHERE submission_id=?", (submission_id,)).fetchall())
-                for member_id in sorted(members):
-                    conn.execute("""
-                        INSERT OR IGNORE INTO ss_kpi_points(submission_id,user_id,points,reason)
-                        VALUES(?,?,1,'FINAL_APPROVAL')
-                    """, (submission_id, member_id))
+                latest_assessment = conn.execute("""
+                    SELECT id FROM ss_kpi_assessments
+                    WHERE submission_id=?
+                    ORDER BY assessment_version DESC LIMIT 1
+                """, (submission_id,)).fetchone()
+                if latest_assessment:
+                    assessed_members = conn.execute("""
+                        SELECT user_id,awarded_points
+                        FROM ss_kpi_assessment_members
+                        WHERE assessment_id=?
+                    """, (latest_assessment["id"],)).fetchall()
+                    for member in assessed_members:
+                        conn.execute("""
+                            INSERT OR IGNORE INTO ss_kpi_points(submission_id,user_id,points,reason)
+                            VALUES(?,?,?,'WEIGHTED_FINAL_APPROVAL')
+                        """, (submission_id, member["user_id"], member["awarded_points"]))
+                else:
+                    # Preserve equal-point awards for historical Manager-stage SS.
+                    members = {int(submission["submitted_by"])}
+                    members.update(int(m["user_id"]) for m in conn.execute(
+                        "SELECT user_id FROM ss_contributors WHERE submission_id=?", (submission_id,)).fetchall())
+                    for member_id in sorted(members):
+                        conn.execute("""
+                            INSERT OR IGNORE INTO ss_kpi_points(submission_id,user_id,points,reason)
+                            VALUES(?,?,1,'FINAL_APPROVAL')
+                        """, (submission_id, member_id))
             else:
                 new_status = NEXT_STATUS[level]
                 conn.execute("UPDATE ss_submissions SET status=?,updated_at=CURRENT_TIMESTAMP WHERE id=?",
