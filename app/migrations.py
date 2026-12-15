@@ -315,3 +315,28 @@ def apply_dss_migrations(conn):
         "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (?, CURRENT_TIMESTAMP)",
         ("007_weighted_kpi_assessment",)
     )
+
+    
+    # Historical assessments and auditable point corrections.
+    _add_column_if_missing(conn, "ss_kpi_assessments", "assessment_type", "TEXT NOT NULL DEFAULT 'NEW_APPROVAL'")
+    _add_column_if_missing(conn, "ss_kpi_assessments", "revision_reason", "TEXT")
+    conn.executescript("""
+    CREATE TABLE IF NOT EXISTS ss_kpi_point_adjustments (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        submission_id INTEGER NOT NULL REFERENCES ss_submissions(id),
+        user_id INTEGER NOT NULL REFERENCES users(id),
+        delta_points REAL NOT NULL CHECK(delta_points <> 0),
+        reason TEXT NOT NULL,
+        assessment_id INTEGER NOT NULL REFERENCES ss_kpi_assessments(id),
+        created_by INTEGER NOT NULL REFERENCES users(id),
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE INDEX IF NOT EXISTS idx_kpi_adjustment_user_created
+        ON ss_kpi_point_adjustments(user_id, created_at);
+    CREATE INDEX IF NOT EXISTS idx_kpi_adjustment_submission
+        ON ss_kpi_point_adjustments(submission_id, assessment_id);
+    """)
+    conn.execute(
+        "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (?, CURRENT_TIMESTAMP)",
+        ("008_historical_kpi_and_adjustments",)
+    )
