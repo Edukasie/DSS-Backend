@@ -1,4 +1,4 @@
-"""DSS KPI reporting API. Reads the existing ss_kpi_points ledger only."""
+"""DSS KPI reporting API. Combines immutable point awards and signed audited adjustments."""
 from datetime import date
 from functools import wraps
 
@@ -74,7 +74,7 @@ def summary(user):
                 COALESCE(SUM(k.points), 0) AS total_points,
                 COUNT(DISTINCT k.submission_id) AS approved_suggestions,
                 COUNT(DISTINCT k.user_id) AS participating_employees
-            FROM ss_kpi_points k
+            FROM (SELECT submission_id,user_id,points,awarded_at FROM ss_kpi_points UNION ALL SELECT submission_id,user_id,delta_points AS points,created_at AS awarded_at FROM ss_kpi_point_adjustments) k
             JOIN users u ON u.id = k.user_id
             WHERE {date_clause} {department_clause}
         """, date_params + department_params).fetchone()
@@ -90,7 +90,7 @@ def summary(user):
                 d.name AS department_name,
                 COALESCE(SUM(k.points), 0) AS total_points,
                 COUNT(DISTINCT k.submission_id) AS approved_suggestions
-            FROM ss_kpi_points k
+            FROM (SELECT submission_id,user_id,points,awarded_at FROM ss_kpi_points UNION ALL SELECT submission_id,user_id,delta_points AS points,created_at AS awarded_at FROM ss_kpi_point_adjustments) k
             JOIN users u ON u.id = k.user_id
             LEFT JOIN departments d ON d.id = u.department_id
             WHERE {date_clause} {department_clause}
@@ -106,7 +106,7 @@ def summary(user):
                     strftime('%m/%Y', k.awarded_at) AS period_label,
                     COALESCE(SUM(k.points), 0) AS total_points,
                     COUNT(DISTINCT k.submission_id) AS approved_suggestions
-                FROM ss_kpi_points k
+                FROM (SELECT submission_id,user_id,points,awarded_at FROM ss_kpi_points UNION ALL SELECT submission_id,user_id,delta_points AS points,created_at AS awarded_at FROM ss_kpi_point_adjustments) k
                 JOIN users u ON u.id = k.user_id
                 WHERE date(k.awarded_at) >= date('now', '-11 months', 'start of month')
                   {department_clause}
@@ -121,7 +121,7 @@ def summary(user):
                     strftime('%m', k.awarded_at) AS period_label,
                     COALESCE(SUM(k.points), 0) AS total_points,
                     COUNT(DISTINCT k.submission_id) AS approved_suggestions
-                FROM ss_kpi_points k
+                FROM (SELECT submission_id,user_id,points,awarded_at FROM ss_kpi_points UNION ALL SELECT submission_id,user_id,delta_points AS points,created_at AS awarded_at FROM ss_kpi_point_adjustments) k
                 JOIN users u ON u.id = k.user_id
                 WHERE strftime('%Y', k.awarded_at) = ? {department_clause}
                 GROUP BY strftime('%m', k.awarded_at)
@@ -132,7 +132,7 @@ def summary(user):
             SELECT
                 COALESCE(SUM(k.points), 0) AS total_points,
                 COUNT(DISTINCT k.submission_id) AS approved_suggestions
-            FROM ss_kpi_points k
+            FROM (SELECT submission_id,user_id,points,awarded_at FROM ss_kpi_points UNION ALL SELECT submission_id,user_id,delta_points AS points,created_at AS awarded_at FROM ss_kpi_point_adjustments) k
             WHERE k.user_id = ? AND {date_clause}
         """, [user["id"]] + date_params).fetchone()
 
