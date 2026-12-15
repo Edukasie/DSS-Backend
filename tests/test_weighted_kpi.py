@@ -64,7 +64,7 @@ class WeightedKpiAssessmentTests(unittest.TestCase):
             _build_weighted_assessment(self.conn, self.submission, payload)
 
     def test_rejects_score_above_category_maximum(self):
-        with self.assertRaisesRegex(ValueError, "maksimal 5"):
+        with self.assertRaisesRegex(ValueError, "antara 0 sampai 5"):
             _build_weighted_assessment(
                 self.conn, self.submission,
                 self.payload(impact_score=5.1)
