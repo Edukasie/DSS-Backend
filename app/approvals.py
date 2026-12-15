@@ -871,3 +871,41 @@ def correct_weighted_assessment(user,submission_id):
             VALUES(?,?,'KPI_ASSESSMENT_CORRECTED','Koreksi penilaian KPI dengan audit trail',?)
         """,(submission_id,user["id"],json.dumps({"assessment_id":assessment_id,"previous_assessment_id":previous["id"],"reason":reason})))
     return jsonify(success=True,message="Koreksi berhasil disimpan sebagai versi baru. Riwayat dan penyesuaian poin tetap tercatat.",data={"assessment_id":assessment_id,"total_score":assessment["total_score"]}),200
+
+
+@approvals_bp.get("/assessment-history")
+@require_user
+def list_assessment_history(user):
+    if user["role"] not in ("ADMIN","SUPERVISOR"):
+        return jsonify(success=False,message="Hanya Supervisor dan Admin yang dapat melihat histori penilaian."),403
+    with get_db_connection() as conn:
+        rows=conn.execute("""
+            SELECT s.id AS submission_id,s.ss_number,s.title,s.submitted_by,s.department_id,
+                   s.final_approved_at,u.full_name AS submitter_name,
+                   a.id AS assessment_id,a.assessment_version,a.impact_score,a.effort_score,
+                   a.sustainability_score,a.total_score,a.assessment_note,a.assessment_type,
+                   a.revision_reason,a.locked_at,reviewer.full_name AS reviewer_name
+            FROM ss_submissions s
+            JOIN users u ON u.id=s.submitted_by
+            JOIN ss_kpi_assessments a ON a.id=(
+                SELECT MAX(a2.id) FROM ss_kpi_assessments a2 WHERE a2.submission_id=s.id
+            )
+            LEFT JOIN users reviewer ON reviewer.id=a.reviewer_id
+            WHERE s.status='APPROVED_FINAL'
+            ORDER BY a.locked_at DESC,s.id DESC
+        """).fetchall()
+        items=[]
+        for row in rows:
+            if user["role"]!="ADMIN" and not _is_current_routed_reviewer(
+                conn,{"submitted_by":row["submitted_by"],"department_id":row["department_id"]},
+                "SUPERVISOR",user["id"]
+            ):
+                continue
+            item=dict(row)
+            item["members"]=[dict(x) for x in conn.execute("""
+                SELECT m.user_id,u.full_name,u.employee_id,m.contribution_percent,m.awarded_points
+                FROM ss_kpi_assessment_members m JOIN users u ON u.id=m.user_id
+                WHERE m.assessment_id=? ORDER BY m.contribution_percent DESC,u.full_name
+            """,(row["assessment_id"],)).fetchall()]
+            items.append(item)
+    return jsonify(success=True,data=items),200
