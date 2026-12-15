@@ -760,6 +760,9 @@ def _historical_assessment_rows(conn, user):
           AND NOT EXISTS (
               SELECT 1 FROM ss_kpi_assessments a WHERE a.submission_id=s.id
           )
+          AND NOT EXISTS (
+              SELECT 1 FROM ss_kpi_points p WHERE p.submission_id=s.id
+          )
         ORDER BY COALESCE(s.final_approved_at,s.created_at),s.id
     """).fetchall()
     result=[]
@@ -791,8 +794,16 @@ def list_historical_assessments(user):
     with get_db_connection() as conn:
         rows=_historical_assessment_rows(conn,user)
         if user["role"]=="ADMIN":
-            total=conn.execute("SELECT COUNT(*) AS n FROM ss_submissions WHERE status='APPROVED_FINAL'").fetchone()["n"]
-            assessed=conn.execute("SELECT COUNT(DISTINCT submission_id) AS n FROM ss_kpi_assessments").fetchone()["n"]
+            total=conn.execute("""
+                SELECT COUNT(*) AS n FROM ss_submissions s
+                WHERE s.status='APPROVED_FINAL'
+                  AND NOT EXISTS (SELECT 1 FROM ss_kpi_points p WHERE p.submission_id=s.id)
+            """).fetchone()["n"]
+            assessed=conn.execute("""
+                SELECT COUNT(DISTINCT a.submission_id) AS n
+                FROM ss_kpi_assessments a JOIN ss_submissions s ON s.id=a.submission_id
+                WHERE s.status='APPROVED_FINAL' AND a.assessment_type='HISTORICAL'
+            """).fetchone()["n"]
             return jsonify(success=True,data={"items":rows,"pending_count":len(rows),"approved_final_count":total,"assessed_count":assessed}),200
     return jsonify(success=True,data={"items":rows,"pending_count":len(rows)}),200
 
