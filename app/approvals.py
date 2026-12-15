@@ -20,7 +20,7 @@ EXPECTED_STATUS = {"LEADER": "WAITING_KASIE", "SUPERVISOR": "WAITING_SUPERVISOR"
 def _requires_weighted_assessment(conn, submission):
     """Apply weighted KPI only to SS submitted after migration 006 was activated."""
     activation = conn.execute(
-        "SELECT applied_at FROM schema_migrations WHERE version='006_weighted_kpi_assessment'"
+        "SELECT applied_at FROM schema_migrations WHERE version='007_weighted_kpi_assessment'"
     ).fetchone()
     submitted_at = submission["submitted_at"] or submission["created_at"]
     if not activation or not submitted_at:
