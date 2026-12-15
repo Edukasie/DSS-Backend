@@ -15,7 +15,7 @@ def draw_dss_pdf_branding(canvas, document, page_size, left_margin, right_margin
     canvas.translate(width / 2, height / 2)
     canvas.rotate(32)
     canvas.setFillColor(colors.HexColor("#EEF1F3"))
-    canvas.setFont("Helvetica-Bold", 30)
+    canvas.setFont("Helvetica-Bold", 20)
     canvas.drawCentredString(0, 0, "ORIGINAL DSS")
     canvas.restoreState()
 
