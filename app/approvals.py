@@ -941,12 +941,10 @@ def list_assessment_history(user):
                    a.revision_reason,a.locked_at,reviewer.full_name AS reviewer_name
             FROM ss_submissions s
             JOIN users u ON u.id=s.submitted_by
-            JOIN ss_kpi_assessments a ON a.id=(
-                SELECT MAX(a2.id) FROM ss_kpi_assessments a2 WHERE a2.submission_id=s.id
-            )
+            JOIN ss_kpi_assessments a ON a.submission_id=s.id
             LEFT JOIN users reviewer ON reviewer.id=a.reviewer_id
             WHERE s.status='APPROVED_FINAL'
-            ORDER BY a.locked_at DESC,s.id DESC
+            ORDER BY a.locked_at DESC,s.id DESC,a.assessment_version DESC
         """).fetchall()
         items=[]
         for row in rows:
@@ -956,6 +954,10 @@ def list_assessment_history(user):
             ):
                 continue
             item=dict(row)
+            item["is_latest"] = conn.execute(
+                "SELECT MAX(assessment_version)=? FROM ss_kpi_assessments WHERE submission_id=?",
+                (row["assessment_version"],row["submission_id"])
+            ).fetchone()[0] == 1
             item["members"]=[dict(x) for x in conn.execute("""
                 SELECT m.user_id,u.full_name,u.employee_id,m.contribution_percent,m.awarded_points
                 FROM ss_kpi_assessment_members m JOIN users u ON u.id=m.user_id
