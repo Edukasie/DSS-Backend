@@ -17,6 +17,21 @@ LEVEL_ORDER = {"LEADER": 0, "SUPERVISOR": 1, "MANAGER": 2}
 NEXT_STATUS = {"LEADER": "WAITING_SUPERVISOR", "SUPERVISOR": "APPROVED_FINAL", "MANAGER": "APPROVED_FINAL"}
 EXPECTED_STATUS = {"LEADER": "WAITING_KASIE", "SUPERVISOR": "WAITING_SUPERVISOR", "MANAGER": "WAITING_MANAGER"}
 
+def _requires_weighted_assessment(conn, submission):
+    """Apply weighted KPI only to SS submitted after migration 006 was activated."""
+    activation = conn.execute(
+        "SELECT applied_at FROM schema_migrations WHERE version='006_weighted_kpi_assessment'"
+    ).fetchone()
+    submitted_at = submission["submitted_at"] or submission["created_at"]
+    if not activation or not submitted_at:
+        return False
+    row = conn.execute(
+        "SELECT CASE WHEN datetime(?) >= datetime(?) THEN 1 ELSE 0 END AS required",
+        (submitted_at, activation["applied_at"])
+    ).fetchone()
+    return bool(row["required"])
+
+
 def _build_weighted_assessment(conn, submission, payload):
     """Validate a Supervisor's locked score and exact 100% member allocation."""
     import math
@@ -285,7 +300,7 @@ def list_approvals(user):
           SELECT a.id AS approval_id, a.submission_id, a.approval_level,
                  ar.reviewer_id, a.reviewer_id AS decided_by,
                  a.decision, a.note, a.decided_at, s.ss_number, s.title,
-                 s.status AS submission_status, s.department_id,
+                 s.status AS submission_status, s.department_id, s.submitted_at, s.created_at,
                  d.name AS department_name, submitter.id AS submitter_id,
                  submitter.full_name AS submitter_name, submitter.role AS submitter_role
           FROM ss_approvals a
@@ -316,6 +331,7 @@ def list_approvals(user):
             rows = visible_rows
 
         for row in rows:
+            row["requires_weighted_kpi"] = _requires_weighted_assessment(conn, row)
             row["approval_label"] = LEVEL_LABELS.get(
                 row["approval_level"], row["approval_level"]
             )
@@ -608,15 +624,6 @@ def decide(user, submission_id):
 
         level = approval["approval_level"]
 
-        weighted_assessment = None
-        if decision == "APPROVED" and level == "SUPERVISOR":
-            try:
-                weighted_assessment = _build_weighted_assessment(
-                    conn, submission, data.get("assessment")
-                )
-            except ValueError as exc:
-                return jsonify(success=False, message=str(exc)), 400
-
         if not _is_current_routed_reviewer(conn, submission, level, user["id"]):
             return jsonify(
                 success=False,
@@ -634,6 +641,19 @@ def decide(user, submission_id):
         """, (submission_id, level)).fetchall()
         if any(r["decision"] != "APPROVED" for r in previous):
             return jsonify(success=False, message="Tahap sebelumnya belum disetujui."), 409
+
+        weighted_assessment = None
+        if (
+            decision == "APPROVED"
+            and level == "SUPERVISOR"
+            and _requires_weighted_assessment(conn, submission)
+        ):
+            try:
+                weighted_assessment = _build_weighted_assessment(
+                    conn, submission, data.get("assessment")
+                )
+            except ValueError as exc:
+                return jsonify(success=False, message=str(exc)), 400
 
         updated = conn.execute("""
             UPDATE ss_approvals SET decision=?,reviewer_id=?,note=?,decided_at=CURRENT_TIMESTAMP
