@@ -18,7 +18,7 @@ NEXT_STATUS = {"LEADER": "WAITING_SUPERVISOR", "SUPERVISOR": "APPROVED_FINAL", "
 EXPECTED_STATUS = {"LEADER": "WAITING_KASIE", "SUPERVISOR": "WAITING_SUPERVISOR", "MANAGER": "WAITING_MANAGER"}
 
 def _requires_weighted_assessment(conn, submission):
-    """Apply weighted KPI only to SS submitted after migration 006 was activated."""
+    """Apply weighted KPI only to SS submitted after migration 007 was activated."""
     activation = conn.execute(
         "SELECT applied_at FROM schema_migrations WHERE version='007_weighted_kpi_assessment'"
     ).fetchone()
