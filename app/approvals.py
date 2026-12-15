@@ -704,6 +704,10 @@ def decide(user, submission_id):
                         WHERE assessment_id=?
                     """, (latest_assessment["id"],)).fetchall()
                     for member in assessed_members:
+                        # Zero-share members remain in the assessment audit but do not
+                        # receive a zero-point ledger row (the ledger requires points > 0).
+                        if float(member["awarded_points"]) <= 0:
+                            continue
                         conn.execute("""
                             INSERT OR IGNORE INTO ss_kpi_points(submission_id,user_id,points,reason)
                             VALUES(?,?,?,'WEIGHTED_FINAL_APPROVAL')
