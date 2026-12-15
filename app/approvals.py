@@ -103,7 +103,8 @@ def _build_weighted_assessment(conn, submission, payload):
     }
 
 
-def _store_weighted_assessment(conn, submission_id, reviewer_id, assessment):
+def _store_weighted_assessment(conn, submission_id, reviewer_id, assessment,
+                              assessment_type="NEW_APPROVAL", revision_reason=None):
     version = conn.execute(
         "SELECT COALESCE(MAX(assessment_version), 0) + 1 AS next_version "
         "FROM ss_kpi_assessments WHERE submission_id=?",
@@ -112,12 +113,14 @@ def _store_weighted_assessment(conn, submission_id, reviewer_id, assessment):
     cur = conn.execute("""
         INSERT INTO ss_kpi_assessments(
             submission_id,assessment_version,reviewer_id,impact_score,
-            effort_score,sustainability_score,total_score,assessment_note,locked_at
-        ) VALUES(?,?,?,?,?,?,?,?,CURRENT_TIMESTAMP)
+            effort_score,sustainability_score,total_score,assessment_note,
+            assessment_type,revision_reason,locked_at
+        ) VALUES(?,?,?,?,?,?,?,?,?,?,CURRENT_TIMESTAMP)
     """, (
         submission_id, version, reviewer_id, assessment["impact_score"],
         assessment["effort_score"], assessment["sustainability_score"],
-        assessment["total_score"], assessment["assessment_note"]
+        assessment["total_score"], assessment["assessment_note"],
+        assessment_type, revision_reason
     ))
     assessment_id = cur.lastrowid
     conn.executemany("""
@@ -743,3 +746,128 @@ def decide(user, submission_id):
               json.dumps({"level": level, "note": note})))
     return jsonify(success=True, message=f"Keputusan {LEVEL_LABELS[level]} berhasil disimpan.",
                    data={"status": new_status}), 200
+
+
+def _historical_assessment_rows(conn, user):
+    rows = conn.execute("""
+        SELECT s.id AS submission_id,s.ss_number,s.title,s.submitted_by,
+               s.department_id,s.final_approved_at,s.created_at,
+               u.full_name AS submitter_name,d.name AS department_name
+        FROM ss_submissions s
+        JOIN users u ON u.id=s.submitted_by
+        LEFT JOIN departments d ON d.id=s.department_id
+        WHERE s.status='APPROVED_FINAL'
+          AND NOT EXISTS (
+              SELECT 1 FROM ss_kpi_assessments a WHERE a.submission_id=s.id
+          )
+        ORDER BY COALESCE(s.final_approved_at,s.created_at),s.id
+    """).fetchall()
+    result=[]
+    for row in rows:
+        item=dict(row)
+        if user["role"] != "ADMIN" and not _is_current_routed_reviewer(
+            conn, {"submitted_by":row["submitted_by"],"department_id":row["department_id"]},
+            "SUPERVISOR", user["id"]
+        ):
+            continue
+        item["members"]=[dict(x) for x in conn.execute("""
+            SELECT u.id AS user_id,u.full_name,u.employee_id,
+                   CASE WHEN u.id=? THEN 1 ELSE 0 END AS is_submitter
+            FROM users u
+            WHERE u.id=? OR u.id IN (
+                SELECT user_id FROM ss_contributors WHERE submission_id=?
+            )
+            ORDER BY is_submitter DESC,u.full_name
+        """,(row["submitted_by"],row["submitted_by"],row["submission_id"])).fetchall()]
+        result.append(item)
+    return result
+
+
+@approvals_bp.get("/historical-assessments")
+@require_user
+def list_historical_assessments(user):
+    if user["role"] not in ("ADMIN","SUPERVISOR"):
+        return jsonify(success=False,message="Hanya Supervisor dan Admin yang dapat melihat antrean penilaian historis."),403
+    with get_db_connection() as conn:
+        rows=_historical_assessment_rows(conn,user)
+        if user["role"]=="ADMIN":
+            total=conn.execute("SELECT COUNT(*) AS n FROM ss_submissions WHERE status='APPROVED_FINAL'").fetchone()["n"]
+            assessed=conn.execute("SELECT COUNT(DISTINCT submission_id) AS n FROM ss_kpi_assessments").fetchone()["n"]
+            return jsonify(success=True,data={"items":rows,"pending_count":len(rows),"approved_final_count":total,"assessed_count":assessed}),200
+    return jsonify(success=True,data={"items":rows,"pending_count":len(rows)}),200
+
+
+@approvals_bp.post("/<int:submission_id>/historical-assessment")
+@require_user
+def create_historical_assessment(user,submission_id):
+    if user["role"]!="SUPERVISOR":
+        return jsonify(success=False,message="Penilaian historis hanya dapat dikunci oleh Supervisor."),403
+    payload=request.get_json(silent=True) or {}
+    with get_db_connection() as conn:
+        submission=conn.execute("SELECT * FROM ss_submissions WHERE id=? AND status='APPROVED_FINAL'",(submission_id,)).fetchone()
+        if not submission:
+            return jsonify(success=False,message="SS tidak ditemukan atau belum berstatus APPROVED_FINAL."),404
+        if not _is_current_routed_reviewer(conn,submission,"SUPERVISOR",user["id"]):
+            return jsonify(success=False,message="Anda bukan Supervisor pada jalur SS ini."),403
+        if conn.execute("SELECT 1 FROM ss_kpi_assessments WHERE submission_id=?",(submission_id,)).fetchone():
+            return jsonify(success=False,message="SS ini sudah memiliki penilaian. Gunakan proses koreksi dengan alasan."),409
+        try:
+            assessment=_build_weighted_assessment(conn,submission,payload.get("assessment"))
+        except ValueError as exc:
+            return jsonify(success=False,message=str(exc)),400
+        assessment_id=_store_weighted_assessment(conn,submission_id,user["id"],assessment,"HISTORICAL")
+        for uid,points in assessment["awarded"].items():
+            if points>0:
+                conn.execute("""
+                    INSERT INTO ss_kpi_points(submission_id,user_id,points,reason)
+                    VALUES(?,?,?,'HISTORICAL_WEIGHTED_ASSESSMENT')
+                """,(submission_id,uid,points))
+        conn.execute("""
+            INSERT INTO ss_activity_logs(submission_id,actor_id,action,description,metadata_json)
+            VALUES(?,?,'HISTORICAL_KPI_ASSESSED','Penilaian KPI historis dikunci',?)
+        """,(submission_id,user["id"],json.dumps({"assessment_id":assessment_id,"total_score":assessment["total_score"]})))
+    return jsonify(success=True,message="Penilaian historis berhasil dikunci dan poin dicatat.",data={"assessment_id":assessment_id,"total_score":assessment["total_score"]}),200
+
+
+@approvals_bp.post("/<int:submission_id>/assessment-correction")
+@require_user
+def correct_weighted_assessment(user,submission_id):
+    if user["role"]!="SUPERVISOR":
+        return jsonify(success=False,message="Koreksi penilaian hanya dapat dilakukan Supervisor."),403
+    payload=request.get_json(silent=True) or {}
+    reason=str(payload.get("reason") or "").strip()
+    if len(reason)<10:
+        return jsonify(success=False,message="Alasan koreksi wajib diisi minimal 10 karakter."),400
+    with get_db_connection() as conn:
+        submission=conn.execute("SELECT * FROM ss_submissions WHERE id=? AND status='APPROVED_FINAL'",(submission_id,)).fetchone()
+        if not submission:
+            return jsonify(success=False,message="SS tidak ditemukan atau belum final."),404
+        if not _is_current_routed_reviewer(conn,submission,"SUPERVISOR",user["id"]):
+            return jsonify(success=False,message="Anda bukan Supervisor pada jalur SS ini."),403
+        previous=conn.execute("""
+            SELECT id FROM ss_kpi_assessments WHERE submission_id=?
+            ORDER BY assessment_version DESC LIMIT 1
+        """,(submission_id,)).fetchone()
+        if not previous:
+            return jsonify(success=False,message="Belum ada penilaian yang dapat dikoreksi."),409
+        try:
+            assessment=_build_weighted_assessment(conn,submission,payload.get("assessment"))
+        except ValueError as exc:
+            return jsonify(success=False,message=str(exc)),400
+        old={int(x["user_id"]):float(x["awarded_points"]) for x in conn.execute(
+            "SELECT user_id,awarded_points FROM ss_kpi_assessment_members WHERE assessment_id=?",(previous["id"],)).fetchall()}
+        assessment_id=_store_weighted_assessment(conn,submission_id,user["id"],assessment,"CORRECTION",reason)
+        new=assessment["awarded"]
+        for uid in sorted(set(old)|set(new)):
+            delta=round(float(new.get(uid,0))-old.get(uid,0),2)
+            if abs(delta)>0.00001:
+                conn.execute("""
+                    INSERT INTO ss_kpi_point_adjustments(
+                        submission_id,user_id,delta_points,reason,assessment_id,created_by
+                    ) VALUES(?,?,?,?,?,?)
+                """,(submission_id,uid,delta,reason,assessment_id,user["id"]))
+        conn.execute("""
+            INSERT INTO ss_activity_logs(submission_id,actor_id,action,description,metadata_json)
+            VALUES(?,?,'KPI_ASSESSMENT_CORRECTED','Koreksi penilaian KPI dengan audit trail',?)
+        """,(submission_id,user["id"],json.dumps({"assessment_id":assessment_id,"previous_assessment_id":previous["id"],"reason":reason})))
+    return jsonify(success=True,message="Koreksi berhasil disimpan sebagai versi baru. Riwayat dan penyesuaian poin tetap tercatat.",data={"assessment_id":assessment_id,"total_score":assessment["total_score"]}),200
