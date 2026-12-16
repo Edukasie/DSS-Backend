@@ -88,14 +88,22 @@ def dashboard():
             SELECT COUNT(*) AS n FROM users WHERE is_active = 1
         """).fetchone()["n"]
 
-        total_kpi_points = conn.execute("""
-            SELECT COALESCE(SUM(points), 0) AS n FROM ss_kpi_points
-        """).fetchone()["n"]
+        kpi_totals = conn.execute("""
+            WITH kpi_events AS (
+                SELECT user_id, points
+                FROM ss_kpi_points
+                UNION ALL
+                SELECT user_id, delta_points AS points
+                FROM ss_kpi_point_adjustments
+            )
+            SELECT
+                ROUND(COALESCE(SUM(points), 0), 2) AS total_points,
+                COUNT(DISTINCT user_id) AS contributing_employees
+            FROM kpi_events
+        """).fetchone()
 
-        contributing_employees = conn.execute("""
-            SELECT COUNT(DISTINCT user_id) AS n
-            FROM ss_kpi_points
-        """).fetchone()["n"]
+        total_kpi_points = kpi_totals["total_points"]
+        contributing_employees = kpi_totals["contributing_employees"]
 
     return jsonify(
         success=True,
