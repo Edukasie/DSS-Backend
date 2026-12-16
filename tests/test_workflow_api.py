@@ -11,7 +11,7 @@ from app.db import get_db_connection
 
 class WorkflowSettingsApiTests(unittest.TestCase):
     def setUp(self):
-        self.temp_dir = tempfile.TemporaryDirectory()
+        self.temp_dir = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         database_path = str(Path(self.temp_dir.name) / "dss-test.sqlite3")
         with patch.object(Config, "DATABASE_PATH", database_path):
             self.app = create_app()
