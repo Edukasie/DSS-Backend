@@ -17,6 +17,20 @@ LEVEL_ORDER = {"LEADER": 0, "SUPERVISOR": 1, "MANAGER": 2}
 NEXT_STATUS = {"LEADER": "WAITING_SUPERVISOR", "SUPERVISOR": "APPROVED_FINAL", "MANAGER": "APPROVED_FINAL"}
 EXPECTED_STATUS = {"LEADER": "WAITING_KASIE", "SUPERVISOR": "WAITING_SUPERVISOR", "MANAGER": "WAITING_MANAGER"}
 
+
+
+def _has_existing_kpi_points(conn, submission_id, user_id):
+    """True if this member already has an initial KPI ledger entry for this SS."""
+    return conn.execute(
+        """
+        SELECT 1
+        FROM ss_kpi_points
+        WHERE submission_id=? AND user_id=?
+        LIMIT 1
+        """,
+        (submission_id, user_id),
+    ).fetchone() is not None
+
 def _requires_weighted_assessment(conn, submission):
     """Apply weighted KPI only to SS submitted after migration 007 was activated."""
     activation = conn.execute(
@@ -761,6 +775,8 @@ def decide(user, submission_id):
                     for member in assessed_members:
                         if float(member["awarded_points"]) <= 0:
                             continue
+                        if _has_existing_kpi_points(conn, submission_id, member["user_id"]):
+                            continue
                         conn.execute("""
                             INSERT OR IGNORE INTO ss_kpi_points(submission_id,user_id,points,reason)
                             VALUES(?,?,?,'WEIGHTED_FINAL_APPROVAL')
@@ -770,6 +786,8 @@ def decide(user, submission_id):
                     members.update(int(m["user_id"]) for m in conn.execute(
                         "SELECT user_id FROM ss_contributors WHERE submission_id=?", (submission_id,)).fetchall())
                     for member_id in sorted(members):
+                        if _has_existing_kpi_points(conn, submission_id, member_id):
+                            continue
                         conn.execute("""
                             INSERT OR IGNORE INTO ss_kpi_points(submission_id,user_id,points,reason)
                             VALUES(?,?,1,'FINAL_APPROVAL')
@@ -865,6 +883,14 @@ def create_historical_assessment(user,submission_id):
             return jsonify(success=False,message="Anda bukan Supervisor pada jalur SS ini."),403
         if conn.execute("SELECT 1 FROM ss_kpi_assessments WHERE submission_id=?",(submission_id,)).fetchone():
             return jsonify(success=False,message="SS ini sudah memiliki penilaian. Gunakan proses koreksi dengan alasan."),409
+        if conn.execute(
+            "SELECT 1 FROM ss_kpi_points WHERE submission_id=? LIMIT 1",
+            (submission_id,)
+        ).fetchone():
+            return jsonify(
+                success=False,
+                message="SS ini sudah memiliki catatan poin KPI. Penilaian historis tidak dapat diberikan ulang."
+            ),409
         try:
             assessment=_build_weighted_assessment(conn,submission,payload.get("assessment"))
         except ValueError as exc:

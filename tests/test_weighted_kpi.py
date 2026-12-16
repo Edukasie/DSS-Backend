@@ -1,7 +1,7 @@
 import sqlite3
 import unittest
 
-from app.approvals import _build_weighted_assessment
+from app.approvals import _build_weighted_assessment, _has_existing_kpi_points
 
 
 class WeightedKpiAssessmentTests(unittest.TestCase):
@@ -37,6 +37,35 @@ class WeightedKpiAssessmentTests(unittest.TestCase):
         }
         data.update(overrides)
         return data
+
+    def test_existing_kpi_points_detected_even_with_different_reason(self):
+        self.conn.execute("""
+            CREATE TABLE ss_kpi_points (
+                submission_id INTEGER,
+                user_id INTEGER,
+                points REAL,
+                reason TEXT
+            )
+        """)
+        self.conn.execute(
+            "INSERT INTO ss_kpi_points VALUES(1, 2, 1, 'FINAL_APPROVAL')"
+        )
+        self.assertTrue(_has_existing_kpi_points(self.conn, 1, 2))
+
+    def test_missing_member_kpi_points_can_still_be_awarded(self):
+        self.conn.execute("""
+            CREATE TABLE ss_kpi_points (
+                submission_id INTEGER,
+                user_id INTEGER,
+                points REAL,
+                reason TEXT
+            )
+        """)
+        self.conn.execute(
+            "INSERT INTO ss_kpi_points VALUES(1, 2, 1, 'FINAL_APPROVAL')"
+        )
+        self.assertFalse(_has_existing_kpi_points(self.conn, 1, 3))
+        self.assertFalse(_has_existing_kpi_points(self.conn, 2, 2))
 
     def test_calculates_weighted_points_and_preserves_total(self):
         result = _build_weighted_assessment(
