@@ -174,16 +174,13 @@ def export_individual_pdf(user, submission_id):
         "DSSCenter", parent=small_style, alignment=TA_CENTER
     )
 
+    from app.pdf_branding import draw_dss_pdf_branding
+
     def draw_page(canvas, document):
-        canvas.saveState()
-        canvas.setStrokeColor(GRID)
-        canvas.setLineWidth(0.5)
-        canvas.line(17 * mm, 13 * mm, page_width - 17 * mm, 13 * mm)
-        canvas.setFont("Helvetica", 6.8)
-        canvas.setFillColor(MUTED)
-        canvas.drawString(17 * mm, 8 * mm, "PT INDOFOOD FORTUNA MAKMUR | DIGITAL SUGGESTION SYSTEM")
-        canvas.drawRightString(page_width - 17 * mm, 8 * mm, f"Halaman {document.page}")
-        canvas.restoreState()
+        draw_dss_pdf_branding(
+            canvas, document, A4,
+            left_margin=17 * mm, right_margin=17 * mm
+        )
 
     story = []
     logo_path = Path(current_app.root_path).parent / "assets" / "company-logo.png"

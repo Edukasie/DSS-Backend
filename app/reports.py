@@ -179,17 +179,13 @@ def export_pdf(user):
         text = str(value if value not in (None, '') else '-')
         return text.replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;').replace('\n', '<br/>')
 
+    from app.pdf_branding import draw_dss_pdf_branding
+
     def draw_footer(canvas, document):
-        canvas.saveState()
-        width, _ = page_size
-        canvas.setStrokeColor(colors.HexColor('#D5DEE7'))
-        canvas.setLineWidth(0.5)
-        canvas.line(12 * mm, 13 * mm, width - 12 * mm, 13 * mm)
-        canvas.setFont('Helvetica', 7)
-        canvas.setFillColor(colors.HexColor('#657789'))
-        canvas.drawString(12 * mm, 8 * mm, 'PT INDOFOOD FORTUNA MAKMUR | DIGITAL SUGGESTION SYSTEM')
-        canvas.drawRightString(width - 12 * mm, 8 * mm, f'Halaman {document.page}')
-        canvas.restoreState()
+        draw_dss_pdf_branding(
+            canvas, document, page_size,
+            left_margin=12 * mm, right_margin=12 * mm
+        )
 
     story = [
         Paragraph('PT INDOFOOD FORTUNA MAKMUR', company_style),
