@@ -128,7 +128,7 @@ def export_individual_pdf(user, submission_id):
             ORDER BY h.id
         """, (submission_id,)).fetchall()]
         attachments = [dict(r) for r in conn.execute("""
-            SELECT id, original_name, relative_path, mime_type
+            SELECT id, original_name, stored_name, relative_path, mime_type
             FROM ss_attachments WHERE submission_id=? ORDER BY id
         """, (submission_id,)).fetchall()]
         upload_types = {}
