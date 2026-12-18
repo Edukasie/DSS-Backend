@@ -314,7 +314,7 @@ def upload_employee_photo(employee_id):
     valid = (photo.mimetype == "image/jpeg" and raw.startswith(b"\xff\xd8\xff")) or (photo.mimetype == "image/png" and raw.startswith(b"\x89PNG\r\n\x1a\n")) or (photo.mimetype == "image/webp" and raw.startswith(b"RIFF") and raw[8:12] == b"WEBP")
     if not valid:
         return jsonify(success=False, message="Isi file bukan gambar yang valid."), 400
-    folder = Path(current_app.instance_path) / "profile_photos"
+    folder = Path(current_app.config["UPLOADS_ROOT"]).resolve() / "profile_photos"
     folder.mkdir(parents=True, exist_ok=True)
     filename = secure_filename(f"user_{employee_id}_{uuid4().hex}{allowed[photo.mimetype]}")
     target = folder / filename
