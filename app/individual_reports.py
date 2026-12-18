@@ -298,11 +298,15 @@ def export_individual_pdf(user, submission_id):
 
     if attachments:
         story.append(Paragraph("8. DOKUMENTASI", section_style))
-        instance_root = Path(current_app.instance_path).resolve()
+        from app.suggestion_details import (
+            _stored_attachment_path, _legacy_attachment_path
+        )
         for item in attachments:
             attachment_type = upload_types.get(item["id"], "SUPPORTING")
-            file_path = (instance_root / item["relative_path"]).resolve()
-            if instance_root not in file_path.parents or not file_path.is_file():
+            file_path = _stored_attachment_path(submission_id, item.get("stored_name"))
+            if not file_path or not file_path.is_file():
+                file_path = _legacy_attachment_path(submission_id, item.get("relative_path"))
+            if not file_path or not file_path.is_file():
                 continue
             if (item.get("mime_type") or "").lower().startswith("image/"):
                 try:
