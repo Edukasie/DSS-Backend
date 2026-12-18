@@ -5,8 +5,8 @@ from reportlab.lib.units import mm
 DSS_WEBSITE = "https://edukasie.github.io/DSS-IFM/"
 
 
-def draw_dss_pdf_branding(canvas, document, page_size, left_margin, right_margin):
-    """Draw a subtle ORIGINAL DSS watermark and a clickable official website footer."""
+def draw_dss_pdf_branding(canvas, document, page_size, left_margin, right_margin, status=None):
+    """Draw a status-aware watermark, DSS authenticity footer, and official website link."""
     canvas.saveState()
     width, height = page_size
 
