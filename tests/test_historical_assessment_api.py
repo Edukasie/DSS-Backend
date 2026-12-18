@@ -1,6 +1,7 @@
 
 import tempfile
 import unittest
+from datetime import date
 from pathlib import Path
 from unittest.mock import patch
 
@@ -13,9 +14,13 @@ from config import Config
 class HistoricalAssessmentApiTests(unittest.TestCase):
     def setUp(self):
         self.temp_dir = tempfile.TemporaryDirectory()
-        database_path = str(Path(self.temp_dir.name) / "dss-assessment-test.sqlite3")
+        database_path = str(
+            Path(self.temp_dir.name) / "dss-assessment-test.sqlite3"
+        )
+
         with patch.object(Config, "DATABASE_PATH", database_path):
             self.app = create_app()
+
         self.app.config.update(TESTING=True)
         self.client = self.app.test_client()
 
@@ -37,6 +42,10 @@ class HistoricalAssessmentApiTests(unittest.TestCase):
                 self.supervisor_id = self._create_user(
                     conn, department_id, "SUPERVISOR", "historical-supervisor"
                 )
+
+                # Token masing-masing pengguna.
+                self.submitter_token = self._token(conn, self.submitter_id)
+                self.contributor_token = self._token(conn, self.contributor_id)
                 self.supervisor_token = self._token(conn, self.supervisor_id)
 
                 conn.execute(
@@ -64,7 +73,10 @@ class HistoricalAssessmentApiTests(unittest.TestCase):
                     INSERT INTO ss_submissions(
                         ss_number, title, submitted_by, department_id,
                         status, submitted_at, final_approved_at
-                    ) VALUES(?,?,?,?, 'APPROVED_FINAL', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+                    ) VALUES(
+                        ?, ?, ?, ?, 'APPROVED_FINAL',
+                        CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
+                    )
                     """,
                     (
                         "DSS-TEST-HIST-001",
@@ -73,6 +85,7 @@ class HistoricalAssessmentApiTests(unittest.TestCase):
                         department_id,
                     ),
                 )
+
                 self.submission_id = cursor.lastrowid
 
                 conn.execute(
@@ -118,14 +131,25 @@ class HistoricalAssessmentApiTests(unittest.TestCase):
             """
             SELECT id, employee_id, full_name, username, email,
                    department_id, role, is_active
-            FROM users WHERE id=?
+            FROM users
+            WHERE id=?
             """,
             (user_id,),
         ).fetchone()
+
         return create_token(user)
 
     def _headers(self):
-        return {"Authorization": f"Bearer {self.supervisor_token}"}
+        """Supervisor headers for assessment and correction APIs."""
+        return {
+            "Authorization": f"Bearer {self.supervisor_token}"
+        }
+
+    def _user_headers(self, token):
+        """Headers for user-specific KPI reporting."""
+        return {
+            "Authorization": f"Bearer {token}"
+        }
 
     def _assessment(
         self,
@@ -152,12 +176,50 @@ class HistoricalAssessmentApiTests(unittest.TestCase):
             ],
         }
 
-    def test_historical_assessment_awards_weighted_points_once(self):
-        response = self.client.post(
+    def _create_initial_assessment(self):
+        return self.client.post(
             f"/api/approvals/{self.submission_id}/historical-assessment",
-            json={"assessment": self._assessment(4, 2, 1, 60, 40)},
+            json={
+                "assessment": self._assessment(4, 2, 1, 60, 40)
+            },
             headers=self._headers(),
         )
+
+    def _create_correction(
+        self,
+        reason,
+        impact,
+        effort,
+        sustainability,
+        submitter_share,
+        contributor_share,
+    ):
+        return self.client.post(
+            f"/api/approvals/{self.submission_id}/assessment-correction",
+            json={
+                "reason": reason,
+                "assessment": self._assessment(
+                    impact,
+                    effort,
+                    sustainability,
+                    submitter_share,
+                    contributor_share,
+                ),
+            },
+            headers=self._headers(),
+        )
+
+    def _get_kpi_summary(self, period, year, month):
+        return self.client.get(
+            (
+                "/api/kpi/summary"
+                f"?period={period}&year={year}&month={month}"
+            ),
+            headers=self._user_headers(self.submitter_token),
+        )
+
+    def test_historical_assessment_awards_weighted_points_once(self):
+        response = self._create_initial_assessment()
         self.assertEqual(response.status_code, 200)
 
         with self.app.app_context():
@@ -173,9 +235,12 @@ class HistoricalAssessmentApiTests(unittest.TestCase):
                 ).fetchall()
 
                 self.assertEqual(len(points), 2)
+
                 self.assertAlmostEqual(
-                    sum(row["points"] for row in points), 7.0
+                    sum(row["points"] for row in points),
+                    7.0,
                 )
+
                 self.assertTrue(
                     all(
                         row["reason"] == "HISTORICAL_WEIGHTED_ASSESSMENT"
@@ -183,28 +248,16 @@ class HistoricalAssessmentApiTests(unittest.TestCase):
                     )
                 )
 
-        duplicate = self.client.post(
-            f"/api/approvals/{self.submission_id}/historical-assessment",
-            json={"assessment": self._assessment(4, 2, 1, 60, 40)},
-            headers=self._headers(),
-        )
+        duplicate = self._create_initial_assessment()
         self.assertEqual(duplicate.status_code, 409)
 
     def test_correction_creates_new_version_and_point_adjustments(self):
-        initial = self.client.post(
-            f"/api/approvals/{self.submission_id}/historical-assessment",
-            json={"assessment": self._assessment(4, 2, 1, 60, 40)},
-            headers=self._headers(),
-        )
+        initial = self._create_initial_assessment()
         self.assertEqual(initial.status_code, 200)
 
-        correction = self.client.post(
-            f"/api/approvals/{self.submission_id}/assessment-correction",
-            json={
-                "reason": "Perbaikan pembagian kontribusi",
-                "assessment": self._assessment(5, 2, 1, 50, 50),
-            },
-            headers=self._headers(),
+        correction = self._create_correction(
+            "Perbaikan pembagian kontribusi",
+            5, 2, 1, 50, 50,
         )
         self.assertEqual(correction.status_code, 200)
 
@@ -212,7 +265,8 @@ class HistoricalAssessmentApiTests(unittest.TestCase):
             with get_db_connection() as conn:
                 versions = conn.execute(
                     """
-                    SELECT assessment_version, assessment_type, revision_reason
+                    SELECT assessment_version, assessment_type,
+                           revision_reason
                     FROM ss_kpi_assessments
                     WHERE submission_id=?
                     ORDER BY assessment_version
@@ -224,8 +278,14 @@ class HistoricalAssessmentApiTests(unittest.TestCase):
                     [row["assessment_version"] for row in versions],
                     [1, 2],
                 )
-                self.assertEqual(versions[0]["assessment_type"], "HISTORICAL")
-                self.assertEqual(versions[1]["assessment_type"], "CORRECTION")
+                self.assertEqual(
+                    versions[0]["assessment_type"],
+                    "HISTORICAL",
+                )
+                self.assertEqual(
+                    versions[1]["assessment_type"],
+                    "CORRECTION",
+                )
                 self.assertEqual(
                     versions[1]["revision_reason"],
                     "Perbaikan pembagian kontribusi",
@@ -250,9 +310,11 @@ class HistoricalAssessmentApiTests(unittest.TestCase):
                     "/api/approvals/assessment-history",
                     headers=self._headers(),
                 )
+
                 self.assertEqual(history.status_code, 200)
 
                 history_items = history.get_json()["data"]
+
                 self.assertEqual(len(history_items), 2)
                 self.assertEqual(
                     sum(bool(row["is_latest"]) for row in history_items),
@@ -260,33 +322,18 @@ class HistoricalAssessmentApiTests(unittest.TestCase):
                 )
 
     def test_multiple_corrections_accumulate_without_double_counting(self):
-        # Penilaian awal: 7 poin.
-        initial = self.client.post(
-            f"/api/approvals/{self.submission_id}/historical-assessment",
-            json={"assessment": self._assessment(4, 2, 1, 60, 40)},
-            headers=self._headers(),
-        )
+        initial = self._create_initial_assessment()
         self.assertEqual(initial.status_code, 200)
 
-        # Koreksi pertama: 8 poin. Delta +1.
-        correction_1 = self.client.post(
-            f"/api/approvals/{self.submission_id}/assessment-correction",
-            json={
-                "reason": "Koreksi pertama hasil evaluasi",
-                "assessment": self._assessment(5, 2, 1, 50, 50),
-            },
-            headers=self._headers(),
+        correction_1 = self._create_correction(
+            "Koreksi pertama hasil evaluasi",
+            5, 2, 1, 50, 50,
         )
         self.assertEqual(correction_1.status_code, 200)
 
-        # Koreksi kedua: 9 poin. Delta +1 dari versi kedua.
-        correction_2 = self.client.post(
-            f"/api/approvals/{self.submission_id}/assessment-correction",
-            json={
-                "reason": "Koreksi kedua hasil evaluasi",
-                "assessment": self._assessment(5, 3, 1, 40, 60),
-            },
-            headers=self._headers(),
+        correction_2 = self._create_correction(
+            "Koreksi kedua hasil evaluasi",
+            5, 3, 1, 40, 60,
         )
         self.assertEqual(correction_2.status_code, 200)
 
@@ -311,7 +358,6 @@ class HistoricalAssessmentApiTests(unittest.TestCase):
                     [7, 8, 9],
                 )
 
-                # Saldo akhir = poin awal + seluruh penyesuaian.
                 balance = conn.execute(
                     """
                     SELECT user_id, SUM(points) AS balance
@@ -356,19 +402,204 @@ class HistoricalAssessmentApiTests(unittest.TestCase):
 
                 self.assertAlmostEqual(adjustments, 2.0)
 
-                # Pastikan ketiga versi penilaian tetap tercatat.
                 history = self.client.get(
                     "/api/approvals/assessment-history",
                     headers=self._headers(),
                 )
+
                 self.assertEqual(history.status_code, 200)
 
                 history_items = history.get_json()["data"]
+
                 self.assertEqual(len(history_items), 3)
                 self.assertEqual(
                     sum(bool(row["is_latest"]) for row in history_items),
                     1,
                 )
+
+    def test_kpi_corrections_stay_in_original_approval_month(self):
+        # Tanggal approval dibuat dinamis agar tes dapat dijalankan kapan saja.
+        approval_date = date.today().replace(day=15)
+
+        def month_offset(value, offset):
+            month_index = value.month - 1 + offset
+
+            return date(
+                value.year + month_index // 12,
+                month_index % 12 + 1,
+                15,
+            )
+
+        correction_date_1 = month_offset(approval_date, 1)
+        correction_date_2 = month_offset(approval_date, 2)
+
+        approval_timestamp = approval_date.strftime(
+            "%Y-%m-%d 10:00:00"
+        )
+        correction_timestamp_1 = correction_date_1.strftime(
+            "%Y-%m-%d 10:00:00"
+        )
+        correction_timestamp_2 = correction_date_2.strftime(
+            "%Y-%m-%d 10:00:00"
+        )
+
+        # Tetapkan tanggal approval SS.
+        with self.app.app_context():
+            with get_db_connection() as conn:
+                conn.execute(
+                    """
+                    UPDATE ss_submissions
+                    SET final_approved_at=?
+                    WHERE id=?
+                    """,
+                    (approval_timestamp, self.submission_id),
+                )
+
+        # Penilaian awal: 7 poin.
+        initial = self._create_initial_assessment()
+        self.assertEqual(initial.status_code, 200)
+
+        # Koreksi pertama: total menjadi 8 poin.
+        correction_1 = self._create_correction(
+            "Koreksi lintas bulan pertama",
+            5, 2, 1, 50, 50,
+        )
+        self.assertEqual(correction_1.status_code, 200)
+
+        # Koreksi kedua: total menjadi 9 poin.
+        correction_2 = self._create_correction(
+            "Koreksi lintas bulan kedua",
+            5, 3, 1, 40, 60,
+        )
+        self.assertEqual(correction_2.status_code, 200)
+
+        # Simulasikan koreksi yang benar-benar terjadi pada bulan berikutnya.
+        with self.app.app_context():
+            with get_db_connection() as conn:
+                adjustments = conn.execute(
+                    """
+                    SELECT id
+                    FROM ss_kpi_point_adjustments
+                    WHERE submission_id=?
+                    ORDER BY id
+                    """,
+                    (self.submission_id,),
+                ).fetchall()
+
+                self.assertEqual(len(adjustments), 4)
+
+                for row in adjustments[:2]:
+                    conn.execute(
+                        """
+                        UPDATE ss_kpi_point_adjustments
+                        SET created_at=?
+                        WHERE id=?
+                        """,
+                        (correction_timestamp_1, row["id"]),
+                    )
+
+                for row in adjustments[2:]:
+                    conn.execute(
+                        """
+                        UPDATE ss_kpi_point_adjustments
+                        SET created_at=?
+                        WHERE id=?
+                        """,
+                        (correction_timestamp_2, row["id"]),
+                    )
+
+        # Semua poin akhir harus tetap berada pada bulan approval.
+        approval_response = self._get_kpi_summary(
+            "month",
+            approval_date.year,
+            approval_date.month,
+        )
+
+        self.assertEqual(approval_response.status_code, 200)
+
+        approval_data = approval_response.get_json()["data"]
+
+        self.assertAlmostEqual(
+            approval_data["summary"]["total_points"],
+            9.0,
+        )
+        self.assertEqual(
+            approval_data["summary"]["approved_suggestions"],
+            1,
+        )
+        self.assertEqual(
+            approval_data["summary"]["participating_employees"],
+            2,
+        )
+
+        # KPI pribadi submitter harus mendapatkan 40% dari 9 poin.
+        self.assertAlmostEqual(
+            approval_data["my_kpi"]["total_points"],
+            3.6,
+        )
+        self.assertEqual(
+            approval_data["my_kpi"]["approved_suggestions"],
+            1,
+        )
+
+        # Periksa juga KPI pribadi contributor.
+        contributor_response = self.client.get(
+            (
+                "/api/kpi/summary"
+                f"?period=month&year={approval_date.year}"
+                f"&month={approval_date.month}"
+            ),
+            headers=self._user_headers(self.contributor_token),
+        )
+
+        self.assertEqual(contributor_response.status_code, 200)
+
+        contributor_data = contributor_response.get_json()["data"]
+
+        self.assertAlmostEqual(
+            contributor_data["my_kpi"]["total_points"],
+            5.4,
+        )
+
+        # Bulan koreksi pertama tidak boleh menerima poin tambahan.
+        correction_1_response = self._get_kpi_summary(
+            "month",
+            correction_date_1.year,
+            correction_date_1.month,
+        )
+
+        self.assertEqual(correction_1_response.status_code, 200)
+
+        correction_1_data = correction_1_response.get_json()["data"]
+
+        self.assertAlmostEqual(
+            correction_1_data["summary"]["total_points"],
+            0.0,
+        )
+        self.assertAlmostEqual(
+            correction_1_data["my_kpi"]["total_points"],
+            0.0,
+        )
+
+        # Bulan koreksi kedua juga tidak boleh menerima poin tambahan.
+        correction_2_response = self._get_kpi_summary(
+            "month",
+            correction_date_2.year,
+            correction_date_2.month,
+        )
+
+        self.assertEqual(correction_2_response.status_code, 200)
+
+        correction_2_data = correction_2_response.get_json()["data"]
+
+        self.assertAlmostEqual(
+            correction_2_data["summary"]["total_points"],
+            0.0,
+        )
+        self.assertAlmostEqual(
+            correction_2_data["my_kpi"]["total_points"],
+            0.0,
+        )
 
 
 if __name__ == "__main__":
