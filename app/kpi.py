@@ -1,4 +1,4 @@
-"""DSS KPI reporting API. Reads the existing ss_kpi_points ledger only."""
+"""DSS KPI reporting API. Combines initial KPI awards and audited adjustments."""
 from datetime import date
 from functools import wraps
 
@@ -70,16 +70,38 @@ def summary(user):
 
     with get_db_connection() as conn:
         summary_row = conn.execute(f"""
+            WITH kpi_events AS (
+                SELECT submission_id, user_id, points, awarded_at, 'AWARD' AS event_type
+                FROM ss_kpi_points
+                UNION ALL
+                SELECT submission_id, user_id,
+                       delta_points AS points,
+                       created_at AS awarded_at,
+                       'ADJUSTMENT' AS event_type
+                FROM ss_kpi_point_adjustments
+            )
             SELECT
                 COALESCE(SUM(k.points), 0) AS total_points,
-                COUNT(DISTINCT k.submission_id) AS approved_suggestions,
+                COUNT(DISTINCT CASE
+                    WHEN k.event_type = 'AWARD' THEN k.submission_id
+                END) AS approved_suggestions,
                 COUNT(DISTINCT k.user_id) AS participating_employees
-            FROM ss_kpi_points k
+            FROM kpi_events k
             JOIN users u ON u.id = k.user_id
             WHERE {date_clause} {department_clause}
         """, date_params + department_params).fetchone()
 
         leaderboard = conn.execute(f"""
+            WITH kpi_events AS (
+                SELECT submission_id, user_id, points, awarded_at, 'AWARD' AS event_type
+                FROM ss_kpi_points
+                UNION ALL
+                SELECT submission_id, user_id,
+                       delta_points AS points,
+                       created_at AS awarded_at,
+                       'ADJUSTMENT' AS event_type
+                FROM ss_kpi_point_adjustments
+            )
             SELECT
                 u.id AS user_id,
                 u.employee_id,
@@ -89,8 +111,10 @@ def summary(user):
                 u.profile_photo,
                 d.name AS department_name,
                 COALESCE(SUM(k.points), 0) AS total_points,
-                COUNT(DISTINCT k.submission_id) AS approved_suggestions
-            FROM ss_kpi_points k
+                COUNT(DISTINCT CASE
+                    WHEN k.event_type = 'AWARD' THEN k.submission_id
+                END) AS approved_suggestions
+            FROM kpi_events k
             JOIN users u ON u.id = k.user_id
             LEFT JOIN departments d ON d.id = u.department_id
             WHERE {date_clause} {department_clause}
@@ -100,13 +124,25 @@ def summary(user):
 
         if period == "all":
             trend = conn.execute(f"""
-                SELECT
+                WITH kpi_events AS (
+                SELECT submission_id, user_id, points, awarded_at, 'AWARD' AS event_type
+                FROM ss_kpi_points
+                UNION ALL
+                SELECT submission_id, user_id,
+                       delta_points AS points,
+                       created_at AS awarded_at,
+                       'ADJUSTMENT' AS event_type
+                FROM ss_kpi_point_adjustments
+            )
+            SELECT
                     strftime('%m', k.awarded_at) AS month_number,
                     strftime('%Y', k.awarded_at) AS year_number,
                     strftime('%m/%Y', k.awarded_at) AS period_label,
                     COALESCE(SUM(k.points), 0) AS total_points,
-                    COUNT(DISTINCT k.submission_id) AS approved_suggestions
-                FROM ss_kpi_points k
+                    COUNT(DISTINCT CASE
+                    WHEN k.event_type = 'AWARD' THEN k.submission_id
+                END) AS approved_suggestions
+                FROM kpi_events k
                 JOIN users u ON u.id = k.user_id
                 WHERE date(k.awarded_at) >= date('now', '-11 months', 'start of month')
                   {department_clause}
@@ -115,13 +151,25 @@ def summary(user):
             """, department_params).fetchall()
         else:
             trend = conn.execute(f"""
-                SELECT
+                WITH kpi_events AS (
+                SELECT submission_id, user_id, points, awarded_at, 'AWARD' AS event_type
+                FROM ss_kpi_points
+                UNION ALL
+                SELECT submission_id, user_id,
+                       delta_points AS points,
+                       created_at AS awarded_at,
+                       'ADJUSTMENT' AS event_type
+                FROM ss_kpi_point_adjustments
+            )
+            SELECT
                     strftime('%m', k.awarded_at) AS month_number,
                     strftime('%Y', k.awarded_at) AS year_number,
                     strftime('%m', k.awarded_at) AS period_label,
                     COALESCE(SUM(k.points), 0) AS total_points,
-                    COUNT(DISTINCT k.submission_id) AS approved_suggestions
-                FROM ss_kpi_points k
+                    COUNT(DISTINCT CASE
+                    WHEN k.event_type = 'AWARD' THEN k.submission_id
+                END) AS approved_suggestions
+                FROM kpi_events k
                 JOIN users u ON u.id = k.user_id
                 WHERE strftime('%Y', k.awarded_at) = ? {department_clause}
                 GROUP BY strftime('%m', k.awarded_at)
@@ -129,10 +177,22 @@ def summary(user):
             """, [f"{year:04d}"] + department_params).fetchall()
 
         my_row = conn.execute(f"""
+            WITH kpi_events AS (
+                SELECT submission_id, user_id, points, awarded_at, 'AWARD' AS event_type
+                FROM ss_kpi_points
+                UNION ALL
+                SELECT submission_id, user_id,
+                       delta_points AS points,
+                       created_at AS awarded_at,
+                       'ADJUSTMENT' AS event_type
+                FROM ss_kpi_point_adjustments
+            )
             SELECT
                 COALESCE(SUM(k.points), 0) AS total_points,
-                COUNT(DISTINCT k.submission_id) AS approved_suggestions
-            FROM ss_kpi_points k
+                COUNT(DISTINCT CASE
+                    WHEN k.event_type = 'AWARD' THEN k.submission_id
+                END) AS approved_suggestions
+            FROM kpi_events k
             WHERE k.user_id = ? AND {date_clause}
         """, [user["id"]] + date_params).fetchone()
 

@@ -1,4 +1,5 @@
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 from flask import Flask, jsonify
@@ -27,12 +28,13 @@ def init_database(app):
     schema_path = Path(app.root_path).parent / "database" / "schema.sql"
     seed_path = Path(app.root_path).parent / "database" / "seed.sql"
 
-    with sqlite3.connect(str(db_path)) as conn:
-        conn.execute("PRAGMA foreign_keys = ON")
-        conn.executescript(schema_path.read_text(encoding="utf-8"))
-        apply_dss_migrations(conn)
-        if seed_path.exists():
-            conn.executescript(seed_path.read_text(encoding="utf-8"))
+    with closing(sqlite3.connect(str(db_path))) as conn:
+        with conn:
+            conn.execute("PRAGMA foreign_keys = ON")
+            conn.executescript(schema_path.read_text(encoding="utf-8"))
+            apply_dss_migrations(conn)
+            if seed_path.exists():
+                conn.executescript(seed_path.read_text(encoding="utf-8"))
 
 
 def create_app():
