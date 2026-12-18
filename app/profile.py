@@ -47,6 +47,12 @@ def get_photo(user_id):
     with get_db_connection() as conn:
         row = conn.execute("SELECT profile_photo FROM users WHERE id=? AND is_active=1", (user_id,)).fetchone()
     if not row or not row["profile_photo"]: abort(404)
-    path = _profile_dir() / row["profile_photo"]
-    if not path.is_file(): abort(404)
+    filename = Path(str(row["profile_photo"])).name
+    if filename != row["profile_photo"]:
+        abort(404)
+    path = _profile_dir() / filename
+    if not path.is_file():
+        path = _legacy_profile_dir() / filename
+    if not path.is_file():
+        abort(404)
     return send_file(path, conditional=True, max_age=300)
