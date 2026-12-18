@@ -67,8 +67,9 @@ def _can_access(conn, user, submission_id):
                   AND (a.reviewer_id=? OR ar.reviewer_id=?)
             )
             OR (?='LEADER' AND s.department_id=(SELECT department_id FROM users WHERE id=?))
+            OR (?='SUPERVISOR')
         )
-    """, (submission_id, user["id"], user["id"], user["id"], user["id"], user["role"], user["id"])).fetchone()
+    """, (submission_id, user["id"], user["id"], user["id"], user["id"], user["role"], user["id"], user["role"])).fetchone()
     return bool(row)
 
 
@@ -127,7 +128,7 @@ def export_individual_pdf(user, submission_id):
             ORDER BY h.id
         """, (submission_id,)).fetchall()]
         attachments = [dict(r) for r in conn.execute("""
-            SELECT id, original_name, relative_path, mime_type
+            SELECT id, original_name, stored_name, relative_path, mime_type
             FROM ss_attachments WHERE submission_id=? ORDER BY id
         """, (submission_id,)).fetchall()]
         upload_types = {}
@@ -179,7 +180,8 @@ def export_individual_pdf(user, submission_id):
     def draw_page(canvas, document):
         draw_dss_pdf_branding(
             canvas, document, A4,
-            left_margin=17 * mm, right_margin=17 * mm
+            left_margin=17 * mm, right_margin=17 * mm,
+            status=suggestion.get("status")
         )
 
     story = []
@@ -296,11 +298,15 @@ def export_individual_pdf(user, submission_id):
 
     if attachments:
         story.append(Paragraph("8. DOKUMENTASI", section_style))
-        instance_root = Path(current_app.instance_path).resolve()
+        from app.suggestion_details import (
+            _stored_attachment_path, _legacy_attachment_path
+        )
         for item in attachments:
             attachment_type = upload_types.get(item["id"], "SUPPORTING")
-            file_path = (instance_root / item["relative_path"]).resolve()
-            if instance_root not in file_path.parents or not file_path.is_file():
+            file_path = _stored_attachment_path(submission_id, item.get("stored_name"))
+            if not file_path or not file_path.is_file():
+                file_path = _legacy_attachment_path(submission_id, item.get("relative_path"))
+            if not file_path or not file_path.is_file():
                 continue
             if (item.get("mime_type") or "").lower().startswith("image/"):
                 try:

@@ -35,9 +35,9 @@ def _submission(conn, user, submission_id):
                     SELECT 1 FROM ss_approval_recipients ar
                     JOIN ss_approvals a ON a.id=ar.approval_id
                     WHERE a.submission_id=s.id AND ar.reviewer_id=?
-                ) OR (?='LEADER' AND s.department_id=?)
+                ) OR (?='LEADER' AND s.department_id=?) OR (?='SUPERVISOR')
             )
-        """, (submission_id, user["id"], user["id"], user["id"], user["role"], user["department_id"])).fetchone()
+        """, (submission_id, user["id"], user["id"], user["id"], user["role"], user["department_id"], user["role"])).fetchone()
         if not visible:
             return None, (jsonify(success=False, message="Anda tidak memiliki akses."), 403)
     return row, None
@@ -46,6 +46,35 @@ def _can_edit(row, user):
     return row["status"] in ("DRAFT", "REVISION_REQUESTED") and (
         row["submitted_by"] == user["id"] or user["role"] == "ADMIN"
     )
+
+
+def _attachment_directory(submission_id):
+    """Return the persistent attachment directory, independent of release path."""
+    root = Path(current_app.config["UPLOADS_ROOT"]).resolve()
+    return (root / "suggestions" / str(int(submission_id))).resolve()
+
+
+def _legacy_attachment_path(submission_id, relative_path):
+    """Resolve old instance-relative paths safely for backward compatibility."""
+    if not relative_path:
+        return None
+    instance_root = Path(current_app.instance_path).resolve()
+    candidate = (instance_root / relative_path).resolve()
+    allowed_root = (instance_root / "uploads" / "suggestions" / str(int(submission_id))).resolve()
+    if allowed_root not in candidate.parents:
+        return None
+    return candidate
+
+
+def _stored_attachment_path(submission_id, stored_name):
+    name = Path(str(stored_name or "")).name
+    if not name or name != str(stored_name):
+        return None
+    root = _attachment_directory(submission_id)
+    candidate = (root / name).resolve()
+    if root not in candidate.parents:
+        return None
+    return candidate
 
 def _detail_payload(conn, row):
     aspects = [r["aspect"] for r in conn.execute(
@@ -160,7 +189,7 @@ def upload_attachments(user, submission_id):
                 return jsonify(success=False, message="Ukuran setiap file maksimal 8 MB."), 413
             prepared.append((file, original, ext, payload))
 
-        base = Path(current_app.instance_path) / "uploads" / "suggestions" / str(submission_id)
+        base = _attachment_directory(submission_id)
         base.mkdir(parents=True, exist_ok=True)
         saved = []
         created_paths = []
@@ -170,7 +199,7 @@ def upload_attachments(user, submission_id):
                 target = base / stored
                 target.write_bytes(payload)
                 created_paths.append(target)
-                relative = str(target.relative_to(Path(current_app.instance_path))).replace("\\", "/")
+                relative = f"uploads/suggestions/{submission_id}/{stored}"
                 cur = conn.execute("""
                     INSERT INTO ss_attachments
                     (submission_id, uploaded_by, original_name, stored_name, relative_path, mime_type, file_size)
@@ -224,14 +253,15 @@ def download_attachment(user, submission_id, attachment_id):
         if error:
             return error
         item = conn.execute("""
-            SELECT original_name, relative_path FROM ss_attachments
+            SELECT original_name, stored_name, relative_path FROM ss_attachments
             WHERE id=? AND submission_id=?
         """, (attachment_id, submission_id)).fetchone()
         if not item:
             return jsonify(success=False, message="Lampiran tidak ditemukan."), 404
-        path = (Path(current_app.instance_path) / item["relative_path"]).resolve()
-        root = (Path(current_app.instance_path) / "uploads" / "suggestions" / str(submission_id)).resolve()
-        if root not in path.parents or not path.is_file():
+        path = _stored_attachment_path(submission_id, item["stored_name"])
+        if not path or not path.is_file():
+            path = _legacy_attachment_path(submission_id, item["relative_path"])
+        if not path or not path.is_file():
             return jsonify(success=False, message="File tidak tersedia."), 404
         return send_file(path, as_attachment=False, download_name=item["original_name"])
 
@@ -296,8 +326,8 @@ def delete_suggestion(user, submission_id):
                 return jsonify(success=False, message="Hanya Admin yang dapat menghapus suggestion yang sudah diajukan."), 403
 
             ss_number, ss_title, ss_status = row["ss_number"], row["title"], row["status"]
-            files = conn.execute("SELECT relative_path FROM ss_attachments WHERE submission_id=?", (submission_id,)).fetchall()
-            upload_root = (Path(current_app.instance_path) / "uploads" / "suggestions" / str(submission_id)).resolve()
+            files = conn.execute("SELECT stored_name, relative_path FROM ss_attachments WHERE submission_id=?", (submission_id,)).fetchall()
+            upload_root = _attachment_directory(submission_id)
             for table in ("ss_approvals", "ss_approval_history", "ss_kpi_points", "ss_revision_history",
                           "ss_activity_logs", "ss_submission_aspects", "ss_result_indicators",
                           "ss_attachments", "ss_contributors"):
@@ -312,9 +342,12 @@ def delete_suggestion(user, submission_id):
     current_app.logger.warning("DSS suggestion deleted: id=%s no=%s status=%s title=%r by user_id=%s (%s)",
                                submission_id, ss_number, ss_status, ss_title, user["id"], user["role"])
     for item in files:
-        path = (Path(current_app.instance_path) / item["relative_path"]).resolve()
-        if upload_root in path.parents and path.is_file():
+        path = _stored_attachment_path(submission_id, item["stored_name"])
+        if path and upload_root in path.parents and path.is_file():
             path.unlink(missing_ok=True)
+        legacy_path = _legacy_attachment_path(submission_id, item["relative_path"])
+        if legacy_path and legacy_path.is_file():
+            legacy_path.unlink(missing_ok=True)
     try:
         if upload_root.exists() and not any(upload_root.iterdir()):
             upload_root.rmdir()

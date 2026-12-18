@@ -5,10 +5,19 @@ from reportlab.lib.units import mm
 DSS_WEBSITE = "https://edukasie.github.io/DSS-IFM/"
 
 
-def draw_dss_pdf_branding(canvas, document, page_size, left_margin, right_margin):
-    """Draw a subtle ORIGINAL DSS watermark and a clickable official website footer."""
+def draw_dss_pdf_branding(canvas, document, page_size, left_margin, right_margin, status=None):
+    """Draw a status-aware watermark, DSS authenticity footer, and official website link."""
     canvas.saveState()
     width, height = page_size
+
+    # Status watermark is based on the saved SS status, not approval-history rows.
+    normalized_status = str(status or "").strip().upper()
+    watermark = {
+        "APPROVED_FINAL": "APPROVED FINAL",
+        "REJECTED": "REJECTED",
+        "DRAFT": "DRAFT",
+        "REVISION_REQUESTED": "REVISION REQUESTED",
+    }.get(normalized_status, "BELUM DISETUJUI" if normalized_status else "ORIGINAL DSS")
 
     # Very light diagonal watermark; kept behind the report content.
     canvas.saveState()
@@ -16,7 +25,7 @@ def draw_dss_pdf_branding(canvas, document, page_size, left_margin, right_margin
     canvas.rotate(32)
     canvas.setFillColor(colors.HexColor("#EEF1F3"))
     canvas.setFont("Helvetica-Bold", 20)
-    canvas.drawCentredString(0, 0, "ORIGINAL DSS")
+    canvas.drawCentredString(0, 0, watermark)
     canvas.restoreState()
 
     # Consistent footer and clickable official application URL.

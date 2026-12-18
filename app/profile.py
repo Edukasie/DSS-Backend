@@ -9,9 +9,15 @@ profile_bp = Blueprint("profile", __name__, url_prefix="/api/profile")
 ALLOWED = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp"}
 
 def _profile_dir():
-    path = Path(current_app.instance_path) / "profile_photos"
+    """Persistent profile storage, independent of the deployed release directory."""
+    path = Path(current_app.config["UPLOADS_ROOT"]).resolve() / "profile_photos"
     path.mkdir(parents=True, exist_ok=True)
     return path
+
+
+def _legacy_profile_dir():
+    """Old release-local directory retained as a read-only migration fallback."""
+    return Path(current_app.instance_path).resolve() / "profile_photos"
 
 @profile_bp.post("/photo")
 def upload_photo():
@@ -41,6 +47,12 @@ def get_photo(user_id):
     with get_db_connection() as conn:
         row = conn.execute("SELECT profile_photo FROM users WHERE id=? AND is_active=1", (user_id,)).fetchone()
     if not row or not row["profile_photo"]: abort(404)
-    path = _profile_dir() / row["profile_photo"]
-    if not path.is_file(): abort(404)
+    filename = Path(str(row["profile_photo"])).name
+    if filename != row["profile_photo"]:
+        abort(404)
+    path = _profile_dir() / filename
+    if not path.is_file():
+        path = _legacy_profile_dir() / filename
+    if not path.is_file():
+        abort(404)
     return send_file(path, conditional=True, max_age=300)

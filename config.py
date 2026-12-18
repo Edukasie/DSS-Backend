@@ -22,6 +22,12 @@ class Config:
         str(BASE_DIR / "instance" / "dss-local.sqlite3")
     )
 
+    # Keep uploaded files outside versioned release directories.
+    UPLOADS_ROOT = os.getenv(
+        "UPLOADS_ROOT",
+        str(Path(DATABASE_PATH).resolve().parent / "uploads")
+    )
+
     # Frontend lokal VS Code / Live Server
     FRONTEND_ORIGINS = [
         origin.strip()
