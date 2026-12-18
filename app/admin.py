@@ -332,7 +332,7 @@ def upload_employee_photo(employee_id):
         raise
     if old:
         try:
-            (Path(current_app.instance_path) / "profile_photos" / old).unlink(missing_ok=True)
+            (Path(current_app.config["UPLOADS_ROOT"]).resolve() / "profile_photos" / old).unlink(missing_ok=True)
         except OSError:
             pass
     return jsonify(success=True, message="Foto karyawan berhasil diperbarui.", profile_photo_url=f"/profile/photo/{employee_id}?v={filename}"), 200
