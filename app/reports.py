@@ -373,14 +373,31 @@ def _kpi_export_data(user):
             [user["id"]] + date_params,
         ).fetchone()
 
+    leaderboard_data = [dict(row) for row in leaderboard]
+    department_totals = {}
+    for row in leaderboard_data:
+        name = row.get("department_name") or "Tanpa Departemen"
+        stats = department_totals.setdefault(
+            name, {"department_name": name, "employees": 0,
+                   "approved_suggestions": 0, "total_points": 0.0}
+        )
+        stats["employees"] += 1
+        stats["approved_suggestions"] += int(row.get("approved_suggestions") or 0)
+        stats["total_points"] += float(row.get("total_points") or 0)
+    department_performance = sorted(
+        department_totals.values(),
+        key=lambda item: (-item["total_points"], item["department_name"].casefold()),
+    )
+
     return {
         "period": period,
         "year": year if period != "all" else None,
         "month": month if period == "month" else None,
         "summary": dict(summary),
         "my_kpi": dict(mine),
-        "leaderboard": [dict(row) for row in leaderboard],
+        "leaderboard": leaderboard_data,
         "monthly_trend": [dict(row) for row in trend],
+        "department_performance": department_performance,
     }
 
 
@@ -408,13 +425,18 @@ def export_kpi_excel(user):
         return jsonify(success=False, message="Dependensi openpyxl belum terpasang."), 503
 
     wb = Workbook()
+    wb.properties.creator = "Edukasie - Digital Suggestion System"
+    wb.properties.title = "Rekap KPI Digital Suggestion System"
     summary_ws = wb.active
     summary_ws.title = "Ringkasan KPI"
-    summary_ws.append(["DIGITAL SUGGESTION SYSTEM - LAPORAN KPI"])
+    summary_ws.append(["PT INDOFOOD FORTUNA MAKMUR"])
     summary_ws.merge_cells("A1:C1")
+    summary_ws.append(["DIGITAL SUGGESTION SYSTEM - LAPORAN KPI"])
+    summary_ws.merge_cells("A2:C2")
     summary_ws.append(["Periode", _kpi_period_label(data)])
     summary_ws.append(["Tanggal Cetak", date.today().strftime("%d-%m-%Y")])
     summary_ws.append(["Cakupan", "Seluruh Departemen"])
+    summary_ws.append(["Sumber Aplikasi", "https://edukasie.github.io/DSS-IFM/"])
     summary_ws.append([])
     summary_ws.append(["INDIKATOR", "NILAI"])
     summary_ws.append(["Total Poin", float(data["summary"]["total_points"] or 0)])
@@ -445,17 +467,25 @@ def export_kpi_excel(user):
             float(row.get("total_points") or 0),
         ])
 
+    department_ws = wb.create_sheet("Performa Departemen")
+    department_ws.append(["Departemen", "Karyawan", "Kontribusi Final", "Total Poin"])
+    for row in data["department_performance"]:
+        department_ws.append([
+            row["department_name"], row["employees"],
+            row["approved_suggestions"], row["total_points"],
+        ])
+
     for ws in wb.worksheets:
-        ws.freeze_panes = "A2" if ws is not summary_ws else "A6"
-        ws.auto_filter.ref = ws.dimensions if ws is not summary_ws else "A6:B11"
-        for cell in ws[1]:
-            cell.font = Font(bold=True, color="FFFFFF")
-            cell.fill = PatternFill("solid", fgColor="17324D")
-            cell.alignment = Alignment(vertical="center", wrap_text=True)
-        if ws is summary_ws:
-            for cell in ws[6]:
+        ws.freeze_panes = "A9" if ws is summary_ws else "A2"
+        ws.auto_filter.ref = ws.dimensions if ws is not summary_ws else "A8:B13"
+        header_rows = [1] if ws is not summary_ws else [1, 2, 8]
+        for header_row in header_rows:
+            for cell in ws[header_row]:
                 cell.font = Font(bold=True, color="FFFFFF")
-                cell.fill = PatternFill("solid", fgColor="147D70")
+                cell.fill = PatternFill(
+                    "solid", fgColor="17324D" if header_row != 8 else "147D70"
+                )
+                cell.alignment = Alignment(vertical="center", wrap_text=True)
         for column in ws.columns:
             letter = get_column_letter(column[0].column)
             values = [len(str(cell.value or "")) for cell in column]
@@ -667,6 +697,33 @@ def export_kpi_pdf(user):
         ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
     ]))
     story.append(trend_table)
+
+    story.append(Paragraph("PERFORMA DEPARTEMEN", section))
+    department_rows = [[
+        Paragraph("<b>Departemen</b>", small),
+        Paragraph("<b>Karyawan</b>", small_center),
+        Paragraph("<b>Kontribusi Final</b>", small_center),
+        Paragraph("<b>Total Poin</b>", small_center),
+    ]]
+    for row in data["department_performance"]:
+        department_rows.append([
+            safe(row["department_name"]), str(row["employees"]),
+            str(row["approved_suggestions"]), points(row["total_points"]),
+        ])
+    department_table = Table(
+        department_rows, repeatRows=1,
+        colWidths=[available_width * 0.40, available_width * 0.18,
+                   available_width * 0.22, available_width * 0.20],
+    )
+    department_table.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#EAF1F5")),
+        ("GRID", (0, 0), (-1, -1), 0.35, colors.HexColor("#D8E0E8")),
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+        ("ALIGN", (1, 0), (-1, -1), "CENTER"),
+        ("TOPPADDING", (0, 0), (-1, -1), 4),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+    ]))
+    story.append(department_table)
 
     doc.build(story, onFirstPage=draw_page, onLaterPages=draw_page)
     output.seek(0)
