@@ -67,8 +67,9 @@ def _can_access(conn, user, submission_id):
                   AND (a.reviewer_id=? OR ar.reviewer_id=?)
             )
             OR (?='LEADER' AND s.department_id=(SELECT department_id FROM users WHERE id=?))
+            OR (?='SUPERVISOR')
         )
-    """, (submission_id, user["id"], user["id"], user["id"], user["id"], user["role"], user["id"])).fetchone()
+    """, (submission_id, user["id"], user["id"], user["id"], user["id"], user["role"], user["id"], user["role"])).fetchone()
     return bool(row)
 
 
