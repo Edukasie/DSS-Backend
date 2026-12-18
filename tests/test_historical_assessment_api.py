@@ -235,12 +235,10 @@ class HistoricalAssessmentApiTests(unittest.TestCase):
                 ).fetchall()
 
                 self.assertEqual(len(points), 2)
-
                 self.assertAlmostEqual(
                     sum(row["points"] for row in points),
                     7.0,
                 )
-
                 self.assertTrue(
                     all(
                         row["reason"] == "HISTORICAL_WEIGHTED_ASSESSMENT"
@@ -250,6 +248,77 @@ class HistoricalAssessmentApiTests(unittest.TestCase):
 
         duplicate = self._create_initial_assessment()
         self.assertEqual(duplicate.status_code, 409)
+
+    def test_legacy_points_are_reconciled_without_duplicate_award(self):
+        with self.app.app_context():
+            with get_db_connection() as conn:
+                conn.execute(
+                    """
+                    INSERT INTO ss_kpi_points(submission_id,user_id,points,reason)
+                    VALUES(?,?,?,'LEGACY_IMPORT')
+                    """,
+                    (self.submission_id,self.submitter_id,2.0),
+                )
+                conn.execute(
+                    """
+                    INSERT INTO ss_kpi_points(submission_id,user_id,points,reason)
+                    VALUES(?,?,?,'LEGACY_IMPORT')
+                    """,
+                    (self.submission_id,self.contributor_id,5.0),
+                )
+
+        response = self._create_initial_assessment()
+        self.assertEqual(response.status_code, 200)
+
+        with self.app.app_context():
+            with get_db_connection() as conn:
+                legacy = conn.execute(
+                    """
+                    SELECT user_id,points
+                    FROM ss_kpi_points
+                    WHERE submission_id=?
+                    ORDER BY user_id
+                    """,
+                    (self.submission_id,),
+                ).fetchall()
+                self.assertEqual(
+                    [(row["user_id"],row["points"]) for row in legacy],
+                    [(self.submitter_id,2.0),(self.contributor_id,5.0)],
+                )
+
+                adjustments = conn.execute(
+                    """
+                    SELECT user_id,delta_points
+                    FROM ss_kpi_point_adjustments
+                    WHERE submission_id=?
+                    ORDER BY user_id
+                    """,
+                    (self.submission_id,),
+                ).fetchall()
+                deltas = {
+                    row["user_id"]: round(row["delta_points"],2)
+                    for row in adjustments
+                }
+                self.assertEqual(
+                    deltas,
+                    {
+                        self.submitter_id: 2.2,
+                        self.contributor_id: -2.2,
+                    },
+                )
+
+                assessment_count = conn.execute(
+                    "SELECT COUNT(*) FROM ss_kpi_assessments WHERE submission_id=?",
+                    (self.submission_id,),
+                ).fetchone()[0]
+                self.assertEqual(assessment_count,1)
+
+        summary = self._get_kpi_summary("all",None,None)
+        self.assertEqual(summary.status_code,200)
+        self.assertAlmostEqual(
+            summary.get_json()["data"]["summary"]["total_points"],
+            7.0,
+        )
 
     def test_correction_creates_new_version_and_point_adjustments(self):
         initial = self._create_initial_assessment()

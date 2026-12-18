@@ -823,9 +823,6 @@ def _historical_assessment_rows(conn, user):
           AND NOT EXISTS (
               SELECT 1 FROM ss_kpi_assessments a WHERE a.submission_id=s.id
           )
-          AND NOT EXISTS (
-              SELECT 1 FROM ss_kpi_points p WHERE p.submission_id=s.id
-          )
         ORDER BY COALESCE(s.final_approved_at,s.created_at),s.id
     """).fetchall()
     result=[]
@@ -883,25 +880,48 @@ def create_historical_assessment(user,submission_id):
             return jsonify(success=False,message="Anda bukan Supervisor pada jalur SS ini."),403
         if conn.execute("SELECT 1 FROM ss_kpi_assessments WHERE submission_id=?",(submission_id,)).fetchone():
             return jsonify(success=False,message="SS ini sudah memiliki penilaian. Gunakan proses koreksi dengan alasan."),409
-        if conn.execute(
-            "SELECT 1 FROM ss_kpi_points WHERE submission_id=? LIMIT 1",
-            (submission_id,)
-        ).fetchone():
-            return jsonify(
-                success=False,
-                message="SS ini sudah memiliki catatan poin KPI. Penilaian historis tidak dapat diberikan ulang."
-            ),409
         try:
             assessment=_build_weighted_assessment(conn,submission,payload.get("assessment"))
         except ValueError as exc:
             return jsonify(success=False,message=str(exc)),400
+        # Preserve legacy KPI ledger rows. Reconcile each member's existing
+        # points to the newly locked weighted allocation through audited deltas.
+        existing = {
+            int(row["user_id"]): float(row["points"])
+            for row in conn.execute("""
+                SELECT user_id,COALESCE(SUM(points),0) AS points
+                FROM (
+                    SELECT user_id,points
+                    FROM ss_kpi_points
+                    WHERE submission_id=?
+                    UNION ALL
+                    SELECT user_id,delta_points AS points
+                    FROM ss_kpi_point_adjustments
+                    WHERE submission_id=?
+                )
+                GROUP BY user_id
+            """, (submission_id,submission_id)).fetchall()
+        }
         assessment_id=_store_weighted_assessment(conn,submission_id,user["id"],assessment,"HISTORICAL")
-        for uid,points in assessment["awarded"].items():
-            if points>0:
-                conn.execute("""
-                    INSERT INTO ss_kpi_points(submission_id,user_id,points,reason)
-                    VALUES(?,?,?,'HISTORICAL_WEIGHTED_ASSESSMENT')
-                """,(submission_id,uid,points))
+        if existing:
+            # Legacy points already exist: reconcile the current ledger balance
+            # to the new weighted allocation without rewriting historical rows.
+            for uid in sorted(set(existing) | set(assessment["awarded"])):
+                delta=round(float(assessment["awarded"].get(uid,0))-existing.get(uid,0),2)
+                if abs(delta)>0.00001:
+                    conn.execute("""
+                        INSERT INTO ss_kpi_point_adjustments(
+                            submission_id,user_id,delta_points,reason,assessment_id,created_by
+                        ) VALUES(?,?,?,?,?,?)
+                    """,(submission_id,uid,delta,"Rekonsiliasi penilaian KPI historis berbobot",assessment_id,user["id"]))
+        else:
+            # No legacy ledger: use the normal historical award path.
+            for uid,points in assessment["awarded"].items():
+                if points>0:
+                    conn.execute("""
+                        INSERT INTO ss_kpi_points(submission_id,user_id,points,reason)
+                        VALUES(?,?,?,'HISTORICAL_WEIGHTED_ASSESSMENT')
+                    """,(submission_id,uid,points))
         conn.execute("""
             INSERT INTO ss_activity_logs(submission_id,actor_id,action,description,metadata_json)
             VALUES(?,?,'HISTORICAL_KPI_ASSESSED','Penilaian KPI historis dikunci',?)
