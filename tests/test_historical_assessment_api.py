@@ -226,8 +226,8 @@ class HistoricalAssessmentApiTests(unittest.TestCase):
             with get_db_connection() as conn:
                 points = conn.execute(
                     """
-                    SELECT user_id, delta_points, reason
-                    FROM ss_kpi_point_adjustments
+                    SELECT user_id, points, reason
+                    FROM ss_kpi_points
                     WHERE submission_id=?
                     ORDER BY user_id
                     """,
@@ -236,12 +236,12 @@ class HistoricalAssessmentApiTests(unittest.TestCase):
 
                 self.assertEqual(len(points), 2)
                 self.assertAlmostEqual(
-                    sum(row["delta_points"] for row in points),
+                    sum(row["points"] for row in points),
                     7.0,
                 )
                 self.assertTrue(
                     all(
-                        row["reason"] == "Rekonsiliasi penilaian KPI historis berbobot"
+                        row["reason"] == "HISTORICAL_WEIGHTED_ASSESSMENT"
                         for row in points
                     )
                 )
