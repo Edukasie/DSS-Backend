@@ -903,14 +903,25 @@ def create_historical_assessment(user,submission_id):
             """, (submission_id,submission_id)).fetchall()
         }
         assessment_id=_store_weighted_assessment(conn,submission_id,user["id"],assessment,"HISTORICAL")
-        for uid in sorted(set(existing) | set(assessment["awarded"])):
-            delta=round(float(assessment["awarded"].get(uid,0))-existing.get(uid,0),2)
-            if abs(delta)>0.00001:
-                conn.execute("""
-                    INSERT INTO ss_kpi_point_adjustments(
-                        submission_id,user_id,delta_points,reason,assessment_id,created_by
-                    ) VALUES(?,?,?,?,?,?)
-                """,(submission_id,uid,delta,"Rekonsiliasi penilaian KPI historis berbobot",assessment_id,user["id"]))
+        if existing:
+            # Legacy points already exist: reconcile the current ledger balance
+            # to the new weighted allocation without rewriting historical rows.
+            for uid in sorted(set(existing) | set(assessment["awarded"])):
+                delta=round(float(assessment["awarded"].get(uid,0))-existing.get(uid,0),2)
+                if abs(delta)>0.00001:
+                    conn.execute("""
+                        INSERT INTO ss_kpi_point_adjustments(
+                            submission_id,user_id,delta_points,reason,assessment_id,created_by
+                        ) VALUES(?,?,?,?,?,?)
+                    """,(submission_id,uid,delta,"Rekonsiliasi penilaian KPI historis berbobot",assessment_id,user["id"]))
+        else:
+            # No legacy ledger: use the normal historical award path.
+            for uid,points in assessment["awarded"].items():
+                if points>0:
+                    conn.execute("""
+                        INSERT INTO ss_kpi_points(submission_id,user_id,points,reason)
+                        VALUES(?,?,?,'HISTORICAL_WEIGHTED_ASSESSMENT')
+                    """,(submission_id,uid,points))
         conn.execute("""
             INSERT INTO ss_activity_logs(submission_id,actor_id,action,description,metadata_json)
             VALUES(?,?,'HISTORICAL_KPI_ASSESSED','Penilaian KPI historis dikunci',?)
