@@ -1,23 +1,47 @@
 """Non-destructive, idempotent SQLite schema upgrades for DSS."""
 
+import sqlite3
+
 
 def _columns(conn, table_name):
-    return {row[1] for row in conn.execute(f"PRAGMA table_info({table_name})").fetchall()}
+    return {
+        row[1]
+        for row in conn.execute(
+            f"PRAGMA table_info({table_name})"
+        ).fetchall()
+    }
 
 
 def _add_column_if_missing(conn, table_name, column_name, definition):
     if column_name not in _columns(conn, table_name):
-        conn.execute(f"ALTER TABLE {table_name} ADD COLUMN {column_name} {definition}")
+        conn.execute(
+            f"ALTER TABLE {table_name} ADD COLUMN {column_name} {definition}"
+        )
 
 
-def apply_dss_migrations(conn):
-    """Extend the existing live schema without dropping or rewriting user data."""
-    conn.execute("PRAGMA foreign_keys = ON")
+def _execute_script(conn, script):
+    """Execute SQL statements without executescript's implicit commit."""
+    statement_buffer = ""
 
-    # Optional self-service profile image path. Existing user records are preserved.
+    for line in script.splitlines(keepends=True):
+        statement_buffer += line
+
+        if sqlite3.complete_statement(statement_buffer):
+            statement = statement_buffer.strip()
+            if statement:
+                conn.execute(statement)
+            statement_buffer = ""
+
+    if statement_buffer.strip():
+        raise ValueError("Incomplete SQL statement in migration script")
+
+
+def _apply_dss_migrations(conn):
+    """Internal migration implementation; transaction managed by caller."""
+
+    # Optional self-service profile image path.
     _add_column_if_missing(conn, "users", "profile_photo", "TEXT")
 
-    # Extend existing suggestion records in place; all new fields are nullable/defaulted.
     submission_columns = {
         "category_id": "INTEGER REFERENCES suggestion_categories(id)",
         "improvement_action": "TEXT",
@@ -28,8 +52,8 @@ def apply_dss_migrations(conn):
         "final_approved_at": "TEXT",
         "created_by": "INTEGER REFERENCES users(id)",
     }
-    # Create referenced category table before adding category_id.
-    conn.executescript("""
+
+    _execute_script(conn, """
     CREATE TABLE IF NOT EXISTS schema_migrations (
         version TEXT PRIMARY KEY,
         applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
@@ -127,11 +151,9 @@ def apply_dss_migrations(conn):
         ON ss_kpi_points(user_id, awarded_at);
     """)
 
-    for column_name, definition in submission_columns.items():
-        _add_column_if_missing(conn, "ss_submissions", column_name, definition)
+    for name, definition in submission_columns.items():
+        _add_column_if_missing(conn, "ss_submissions", name, definition)
 
-
-    # Milestone 2A: complete digital suggestion form fields and structured results.
     form_columns = {
         "location_machine": "TEXT",
         "risk_before": "TEXT",
@@ -139,10 +161,11 @@ def apply_dss_migrations(conn):
         "work_process_before": "TEXT",
         "work_process_after": "TEXT",
     }
-    for column_name, definition in form_columns.items():
-        _add_column_if_missing(conn, "ss_submissions", column_name, definition)
 
-    conn.executescript("""
+    for name, definition in form_columns.items():
+        _add_column_if_missing(conn, "ss_submissions", name, definition)
+
+    _execute_script(conn, """
     CREATE TABLE IF NOT EXISTS ss_submission_aspects (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         submission_id INTEGER NOT NULL REFERENCES ss_submissions(id) ON DELETE CASCADE,
@@ -173,12 +196,7 @@ def apply_dss_migrations(conn):
     CREATE INDEX IF NOT EXISTS idx_result_indicators_submission
         ON ss_result_indicators(submission_id, sort_order, id);
     """)
-    conn.execute(
-        "INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (?, CURRENT_TIMESTAMP)",
-        ("002_suggestion_form_detail",)
-    )
 
-    # Seed standard categories only when absent; preserve administrator edits.
     categories = [
         ("Safety", "Keselamatan kerja", 10),
         ("Quality", "Peningkatan kualitas", 20),
@@ -190,17 +208,23 @@ def apply_dss_migrations(conn):
         ("Machine Improvement", "Peningkatan mesin dan peralatan", 80),
         ("Energy Saving", "Penghematan energi", 90),
     ]
+
     conn.executemany("""
         INSERT INTO suggestion_categories (name, description, sort_order)
         VALUES (?, ?, ?)
         ON CONFLICT(name) DO NOTHING
     """, categories)
 
-    conn.execute("INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (?, CURRENT_TIMESTAMP)", ("001_dss_foundation",))
+    conn.execute(
+        "INSERT OR IGNORE INTO schema_migrations (version) VALUES (?)",
+        ("001_dss_foundation",)
+    )
+    conn.execute(
+        "INSERT OR IGNORE INTO schema_migrations (version) VALUES (?)",
+        ("002_suggestion_form_detail",)
+    )
 
-
-    # Milestone 2D: approval workflow tables (idempotent; preserves existing rows).
-    conn.executescript("""
+    _execute_script(conn, """
     CREATE TABLE IF NOT EXISTS ss_approvals (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         submission_id INTEGER NOT NULL REFERENCES ss_submissions(id) ON DELETE CASCADE,
@@ -214,13 +238,13 @@ def apply_dss_migrations(conn):
     CREATE INDEX IF NOT EXISTS idx_ss_approvals_reviewer_decision
         ON ss_approvals(reviewer_id, decision);
     """)
+
     conn.execute(
-        "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (?, CURRENT_TIMESTAMP)",
+        "INSERT OR IGNORE INTO schema_migrations (version) VALUES (?)",
         ("003_sequential_approval_kasie",)
     )
 
-    # Multi-approver recipients: one stage decision, many eligible reviewers.
-    conn.executescript("""
+    _execute_script(conn, """
     CREATE TABLE IF NOT EXISTS ss_approval_recipients (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         approval_id INTEGER NOT NULL REFERENCES ss_approvals(id) ON DELETE CASCADE,
@@ -231,20 +255,19 @@ def apply_dss_migrations(conn):
     CREATE INDEX IF NOT EXISTS idx_approval_recipients_reviewer
         ON ss_approval_recipients(reviewer_id, approval_id);
     """)
-    # Backfill existing single-reviewer tasks without changing their decisions.
+
     conn.execute("""
         INSERT OR IGNORE INTO ss_approval_recipients(approval_id, reviewer_id)
-        SELECT id, reviewer_id FROM ss_approvals WHERE reviewer_id IS NOT NULL
+        SELECT id, reviewer_id
+        FROM ss_approvals
+        WHERE reviewer_id IS NOT NULL
     """)
     conn.execute(
-        "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (?, CURRENT_TIMESTAMP)",
+        "INSERT OR IGNORE INTO schema_migrations (version) VALUES (?)",
         ("004_multi_approver_recipients",)
     )
 
-
-    # Explicit reporting lines: Employee -> one KaSie -> one Supervisor,
-    # plus one global Manager. Historical rows remain for auditability.
-    conn.executescript("""
+    _execute_script(conn, """
     CREATE TABLE IF NOT EXISTS ss_routing_assignments (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         assignment_type TEXT NOT NULL CHECK(assignment_type IN (
@@ -276,14 +299,13 @@ def apply_dss_migrations(conn):
     CREATE INDEX IF NOT EXISTS idx_routing_target_active
         ON ss_routing_assignments(target_user_id, assignment_type, is_active);
     """)
+
     conn.execute(
-        "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (?, CURRENT_TIMESTAMP)",
+        "INSERT OR IGNORE INTO schema_migrations (version) VALUES (?)",
         ("005_explicit_approval_routing",)
     )
 
-
-    # Runtime approval mode. The default preserves the current Supervisor-final workflow.
-    conn.executescript("""
+    _execute_script(conn, """
     CREATE TABLE IF NOT EXISTS dss_system_settings (
         setting_key TEXT PRIMARY KEY,
         setting_value TEXT NOT NULL,
@@ -291,18 +313,17 @@ def apply_dss_migrations(conn):
         updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
     );
     """)
+
     conn.execute("""
-        INSERT OR IGNORE INTO dss_system_settings(setting_key,setting_value)
-        VALUES('manager_final_enabled','0')
+        INSERT OR IGNORE INTO dss_system_settings(setting_key, setting_value)
+        VALUES('manager_final_enabled', '0')
     """)
     conn.execute(
-        "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (?, CURRENT_TIMESTAMP)",
+        "INSERT OR IGNORE INTO schema_migrations (version) VALUES (?)",
         ("006_workflow_mode_settings",)
     )
 
-
-    # Weighted KPI assessment: append-only supervisor scoring and per-member shares.
-    conn.executescript("""
+    _execute_script(conn, """
     CREATE TABLE IF NOT EXISTS ss_kpi_assessments (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         submission_id INTEGER NOT NULL REFERENCES ss_submissions(id) ON DELETE CASCADE,
@@ -317,6 +338,7 @@ def apply_dss_migrations(conn):
         created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
         UNIQUE(submission_id, assessment_version)
     );
+
     CREATE TABLE IF NOT EXISTS ss_kpi_assessment_members (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         assessment_id INTEGER NOT NULL REFERENCES ss_kpi_assessments(id) ON DELETE CASCADE,
@@ -325,21 +347,30 @@ def apply_dss_migrations(conn):
         awarded_points REAL NOT NULL CHECK(awarded_points >= 0),
         UNIQUE(assessment_id, user_id)
     );
+
     CREATE INDEX IF NOT EXISTS idx_kpi_assessment_submission
         ON ss_kpi_assessments(submission_id, assessment_version);
     CREATE INDEX IF NOT EXISTS idx_kpi_assessment_member_user
         ON ss_kpi_assessment_members(user_id, assessment_id);
     """)
+
     conn.execute(
-        "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (?, CURRENT_TIMESTAMP)",
+        "INSERT OR IGNORE INTO schema_migrations (version) VALUES (?)",
         ("007_weighted_kpi_assessment",)
     )
 
-    
-    # Historical assessments and auditable point corrections.
-    _add_column_if_missing(conn, "ss_kpi_assessments", "assessment_type", "TEXT NOT NULL DEFAULT 'NEW_APPROVAL'")
-    _add_column_if_missing(conn, "ss_kpi_assessments", "revision_reason", "TEXT")
-    conn.executescript("""
+    _add_column_if_missing(
+        conn, "ss_kpi_assessments",
+        "assessment_type",
+        "TEXT NOT NULL DEFAULT 'NEW_APPROVAL'"
+    )
+    _add_column_if_missing(
+        conn, "ss_kpi_assessments",
+        "revision_reason",
+        "TEXT"
+    )
+
+    _execute_script(conn, """
     CREATE TABLE IF NOT EXISTS ss_kpi_point_adjustments (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         submission_id INTEGER NOT NULL REFERENCES ss_submissions(id),
@@ -350,12 +381,43 @@ def apply_dss_migrations(conn):
         created_by INTEGER NOT NULL REFERENCES users(id),
         created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
     );
+
     CREATE INDEX IF NOT EXISTS idx_kpi_adjustment_user_created
         ON ss_kpi_point_adjustments(user_id, created_at);
     CREATE INDEX IF NOT EXISTS idx_kpi_adjustment_submission
         ON ss_kpi_point_adjustments(submission_id, assessment_id);
     """)
+
     conn.execute(
-        "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (?, CURRENT_TIMESTAMP)",
+        "INSERT OR IGNORE INTO schema_migrations (version) VALUES (?)",
         ("008_historical_kpi_and_adjustments",)
     )
+
+
+def apply_dss_migrations(conn):
+    """Apply all DSS migrations atomically using a SQLite savepoint."""
+
+    # Foreign keys harus aktif sebelum transaksi/savepoint dimulai.
+    if not conn.in_transaction:
+        conn.execute("PRAGMA foreign_keys = ON")
+
+    foreign_keys_enabled = conn.execute(
+        "PRAGMA foreign_keys"
+    ).fetchone()[0]
+
+    if not foreign_keys_enabled:
+        raise RuntimeError(
+            "SQLite foreign keys belum aktif. "
+            "Aktifkan PRAGMA foreign_keys sebelum transaksi dimulai."
+        )
+
+    conn.execute("SAVEPOINT dss_migrations")
+
+    try:
+        _apply_dss_migrations(conn)
+    except Exception:
+        conn.execute("ROLLBACK TO SAVEPOINT dss_migrations")
+        conn.execute("RELEASE SAVEPOINT dss_migrations")
+        raise
+    else:
+        conn.execute("RELEASE SAVEPOINT dss_migrations")
