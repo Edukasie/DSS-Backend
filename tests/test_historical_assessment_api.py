@@ -630,13 +630,13 @@ class HistoricalAssessmentApiTests(unittest.TestCase):
         workbook = load_workbook(BytesIO(excel_response.data), data_only=True)
         self.assertEqual(
             workbook.sheetnames,
-            ["Ringkasan KPI", "Ranking Karyawan", "Tren Bulanan"],
+            ["Ringkasan KPI", "Ranking Karyawan", "Tren Bulanan", "Performa Departemen"],
         )
         summary = workbook["Ringkasan KPI"]
-        self.assertAlmostEqual(summary["B7"].value, 8.0)
-        self.assertEqual(summary["B8"].value, 1)
-        self.assertEqual(summary["B9"].value, 2)
-        self.assertAlmostEqual(summary["B10"].value, 4.0)
+        self.assertAlmostEqual(summary["B9"].value, 8.0)
+        self.assertEqual(summary["B10"].value, 1)
+        self.assertEqual(summary["B11"].value, 2)
+        self.assertAlmostEqual(summary["B12"].value, 4.0)
 
         ranking = workbook["Ranking Karyawan"]
         self.assertEqual(ranking["C2"].value, "Test EMPLOYEE")
