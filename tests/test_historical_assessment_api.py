@@ -602,5 +602,63 @@ class HistoricalAssessmentApiTests(unittest.TestCase):
         )
 
 
+    def test_kpi_exports_match_summary_after_correction(self):
+        initial = self._create_initial_assessment()
+        self.assertEqual(initial.status_code, 200)
+
+        correction = self._create_correction(
+            "Validasi konsistensi file ekspor KPI",
+            5, 2, 1, 50, 50,
+        )
+        self.assertEqual(correction.status_code, 200)
+
+        headers = self._user_headers(self.submitter_token)
+
+        excel_response = self.client.get(
+            "/api/reports/kpi.xlsx?period=all",
+            headers=headers,
+        )
+        self.assertEqual(excel_response.status_code, 200)
+        self.assertIn(
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            excel_response.content_type,
+        )
+
+        from io import BytesIO
+        from openpyxl import load_workbook
+
+        workbook = load_workbook(BytesIO(excel_response.data), data_only=True)
+        self.assertEqual(
+            workbook.sheetnames,
+            ["Ringkasan KPI", "Ranking Karyawan", "Tren Bulanan"],
+        )
+        summary = workbook["Ringkasan KPI"]
+        self.assertAlmostEqual(summary["B7"].value, 8.0)
+        self.assertEqual(summary["B8"].value, 1)
+        self.assertEqual(summary["B9"].value, 2)
+        self.assertAlmostEqual(summary["B10"].value, 4.0)
+
+        ranking = workbook["Ranking Karyawan"]
+        self.assertEqual(ranking["C2"].value, "Test EMPLOYEE")
+        self.assertAlmostEqual(ranking["G2"].value, 4.0)
+
+        pdf_response = self.client.get(
+            "/api/reports/kpi.pdf?period=all",
+            headers=headers,
+        )
+        self.assertEqual(pdf_response.status_code, 200)
+        self.assertEqual(pdf_response.mimetype, "application/pdf")
+        self.assertTrue(pdf_response.data.startswith(b"%PDF-"))
+        self.assertIn(b"ORIGINAL DSS", pdf_response.data)
+
+    def test_kpi_exports_require_authentication(self):
+        for endpoint in (
+            "/api/reports/kpi.xlsx?period=all",
+            "/api/reports/kpi.pdf?period=all",
+        ):
+            response = self.client.get(endpoint)
+            self.assertEqual(response.status_code, 401)
+
+
 if __name__ == "__main__":
     unittest.main()
