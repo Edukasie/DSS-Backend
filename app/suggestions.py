@@ -38,8 +38,9 @@ def _can_view(conn, user, submission_id):
                 WHERE a.submission_id=s.id AND ar.reviewer_id=?
             )
             OR (?='LEADER' AND s.department_id=?)
+            OR (?='SUPERVISOR')
         )
-    """, (submission_id, user["id"], user["id"], user["id"], user["role"], user["department_id"])).fetchone()
+    """, (submission_id, user["id"], user["id"], user["id"], user["role"], user["department_id"], user["role"])).fetchone()
     return bool(row)
 
 
@@ -132,8 +133,8 @@ def list_suggestions(user):
             SELECT 1 FROM ss_approval_recipients ar
             JOIN ss_approvals a ON a.id=ar.approval_id
             WHERE a.submission_id=s.id AND ar.reviewer_id=?
-        ) OR (?='LEADER' AND s.department_id=?))"""
-        params.extend([user["id"], user["id"], user["id"], user["role"], user["department_id"]])
+        ) OR (?='LEADER' AND s.department_id=?) OR (?='SUPERVISOR'))"""
+        params.extend([user["id"], user["id"], user["id"], user["role"], user["department_id"], user["role"]])
     if status:
         sql += " AND UPPER(s.status) = ?"
         params.append(status)
