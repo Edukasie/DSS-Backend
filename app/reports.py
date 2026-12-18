@@ -591,7 +591,7 @@ def export_kpi_pdf(user):
         summary_table,
         Spacer(1, 3 * mm),
         Paragraph(
-            f"KPI pengguna aktif: <b>{safe(user.get('full_name') or user.get('username'))}</b> "
+            f"KPI pengguna aktif: <b>{safe(user['full_name'] or user['username'])}</b> "
             f"— {points(mine['total_points'])} poin, "
             f"{int(mine['approved_suggestions'] or 0)} suggestion final.",
             small,
