@@ -890,10 +890,17 @@ def create_historical_assessment(user,submission_id):
             int(row["user_id"]): float(row["points"])
             for row in conn.execute("""
                 SELECT user_id,COALESCE(SUM(points),0) AS points
-                FROM ss_kpi_points
-                WHERE submission_id=?
+                FROM (
+                    SELECT user_id,points
+                    FROM ss_kpi_points
+                    WHERE submission_id=?
+                    UNION ALL
+                    SELECT user_id,delta_points AS points
+                    FROM ss_kpi_point_adjustments
+                    WHERE submission_id=?
+                )
                 GROUP BY user_id
-            """, (submission_id,)).fetchall()
+            """, (submission_id,submission_id)).fetchall()
         }
         assessment_id=_store_weighted_assessment(conn,submission_id,user["id"],assessment,"HISTORICAL")
         for uid in sorted(set(existing) | set(assessment["awarded"])):
