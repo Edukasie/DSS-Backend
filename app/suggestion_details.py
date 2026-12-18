@@ -35,9 +35,9 @@ def _submission(conn, user, submission_id):
                     SELECT 1 FROM ss_approval_recipients ar
                     JOIN ss_approvals a ON a.id=ar.approval_id
                     WHERE a.submission_id=s.id AND ar.reviewer_id=?
-                ) OR (?='LEADER' AND s.department_id=?)
+                ) OR (?='LEADER' AND s.department_id=?) OR (?='SUPERVISOR')
             )
-        """, (submission_id, user["id"], user["id"], user["id"], user["role"], user["department_id"])).fetchone()
+        """, (submission_id, user["id"], user["id"], user["id"], user["role"], user["department_id"], user["role"])).fetchone()
         if not visible:
             return None, (jsonify(success=False, message="Anda tidak memiliki akses."), 403)
     return row, None
