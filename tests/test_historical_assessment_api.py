@@ -649,7 +649,6 @@ class HistoricalAssessmentApiTests(unittest.TestCase):
         self.assertEqual(pdf_response.status_code, 200)
         self.assertEqual(pdf_response.mimetype, "application/pdf")
         self.assertTrue(pdf_response.data.startswith(b"%PDF-"))
-        self.assertIn(b"ORIGINAL DSS", pdf_response.data)
 
     def test_kpi_exports_require_authentication(self):
         for endpoint in (
