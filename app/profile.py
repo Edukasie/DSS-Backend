@@ -9,9 +9,15 @@ profile_bp = Blueprint("profile", __name__, url_prefix="/api/profile")
 ALLOWED = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp"}
 
 def _profile_dir():
-    path = Path(current_app.instance_path) / "profile_photos"
+    """Persistent profile storage, independent of the deployed release directory."""
+    path = Path(current_app.config["UPLOADS_ROOT"]).resolve() / "profile_photos"
     path.mkdir(parents=True, exist_ok=True)
     return path
+
+
+def _legacy_profile_dir():
+    """Old release-local directory retained as a read-only migration fallback."""
+    return Path(current_app.instance_path).resolve() / "profile_photos"
 
 @profile_bp.post("/photo")
 def upload_photo():
