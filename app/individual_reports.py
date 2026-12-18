@@ -180,7 +180,8 @@ def export_individual_pdf(user, submission_id):
     def draw_page(canvas, document):
         draw_dss_pdf_branding(
             canvas, document, A4,
-            left_margin=17 * mm, right_margin=17 * mm
+            left_margin=17 * mm, right_margin=17 * mm,
+            status=suggestion.get("status")
         )
 
     story = []
