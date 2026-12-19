@@ -606,7 +606,11 @@ def remove_assignment(user, assignment_id=None):
 @require_user
 def approval_history(user, submission_id):
     with get_db_connection() as conn:
-        submission = conn.execute("SELECT submitted_by,department_id FROM ss_submissions WHERE id=?", (submission_id,)).fetchone()
+        submission = conn.execute("""
+            SELECT s.submitted_by,s.department_id,u.role AS submitter_role
+            FROM ss_submissions s LEFT JOIN users u ON u.id=s.submitted_by
+            WHERE s.id=?
+        """, (submission_id,)).fetchone()
         if not submission:
             return jsonify(success=False, message="Suggestion tidak ditemukan."), 404
         allowed = _is_admin(user) or submission["submitted_by"] == user["id"]
@@ -633,7 +637,7 @@ def approval_history(user, submission_id):
         item = dict(row)
         item["approval_label"] = LEVEL_LABELS.get(item["approval_level"], item["approval_level"])
         result.append(item)
-    return jsonify(success=True, data=result), 200
+    return jsonify(success=True, data=result, submitter_role=submission["submitter_role"]), 200
 
 
 @approvals_bp.post("/<int:submission_id>/decision")
